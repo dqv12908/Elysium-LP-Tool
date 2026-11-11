@@ -1,6 +1,6 @@
-// lp-helper/lib.mjs
-// ALL encoding + math for the Elysium USDC/KNTQ Uniswap v4 LP helper.
-// Used by the browser page (via an import map: "viem" -> esm.sh) and by the Node fork test (node_modules/viem).
+// lib.mjs
+// ALL encoding + math for the Elysium LP Tool (Uniswap v4).
+// Used by the browser page (via an import map: "viem" -> vendor/viem.mjs) and by the Node tests (node_modules/viem).
 //
 // Sources ported / verified against (fetched from GitHub raw, main branch):
 //   v4-core/src/libraries/TickMath.sol            getSqrtPriceAtTick (exact port, bigint)
@@ -641,6 +641,9 @@ export function encodeUnlockData(actionList, params) {
   return encodeAbiParameters([{ type: 'bytes' }, { type: 'bytes[]' }], [actions, params]);
 }
 
+/** Deadline for every PositionManager / UniversalRouter tx, in seconds after the latest block. */
+export const TX_DEADLINE_SEC = 600;
+
 export function deadlineFromNow(seconds, nowSec = Math.floor(Date.now() / 1000)) {
   return BigInt(nowSec + seconds);
 }
@@ -982,7 +985,7 @@ export async function readAllowances(client, user, token, spender = ADDR.POSITIO
  * guardNativeMint() right before signing.
  * nowSec should be the latest block timestamp.
  */
-export async function planMintTxs(client, user, plan, { infinite = false, nowSec, permitTtlSec = 1800, deadlineSec = 600 } = {}) {
+export async function planMintTxs(client, user, plan, { infinite = false, nowSec, permitTtlSec = 1800, deadlineSec = TX_DEADLINE_SEC } = {}) {
   const P = lpPool(plan.pool);
   assertLpPool(P.id);
   if (P.native0 && plan.amount0Max > 0n) {
@@ -1587,7 +1590,7 @@ export function txValueAllowed(req) {
  *   and refusal unless balance - amountIn - gasLimit*maxFeePerGas >= reserve.
  * Returns { req, quote, minOut, ... }; req.tx carries { value, gas, maxFeePerGas, maxPriorityFeePerGas }.
  */
-export async function planHypeSwap(client, { out, amountIn, account, slippageBps = 100, nowSec, deadlineSec = 600, gasMarginPct = 25 }) {
+export async function planHypeSwap(client, { out, amountIn, account, slippageBps = 100, nowSec, deadlineSec = TX_DEADLINE_SEC, gasMarginPct = 25 }) {
   const p = assertSwapPool(out);
   if (!account) throw new Error('Connect a wallet first');
   if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > MAX_SWAP_SLIPPAGE_BPS) throw new Error(`Slippage must be 0.01%–${MAX_SWAP_SLIPPAGE_BPS / 100}%`);
@@ -1723,7 +1726,7 @@ export const APPROVAL_GAS_BUFFER_UNITS = 120_000n;
  * HYPE rule: the swap adds HYPE and spends only gas; refused if the wallet cannot pay the gas for the
  * approvals + swap. Returns { txs, req, quote, minOut, needsApprovals, ... }.
  */
-export async function planUsdcSwap(client, { amountIn, account, slippageBps = 100, nowSec, deadlineSec = 600, permitTtlSec = 1800, gasMarginPct = 25 }) {
+export async function planUsdcSwap(client, { amountIn, account, slippageBps = 100, nowSec, deadlineSec = TX_DEADLINE_SEC, permitTtlSec = 1800, gasMarginPct = 25 }) {
   const p = assertSwapPool('USDC');
   if (!account) throw new Error('Connect a wallet first');
   if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > MAX_SWAP_SLIPPAGE_BPS) throw new Error(`Slippage must be 0.01%–${MAX_SWAP_SLIPPAGE_BPS / 100}%`);
