@@ -20,7 +20,6 @@ import {
   keccak256,
 } from 'viem';
 import * as L from '../lib.mjs';
-import { FORK_SOURCE, anvilForkArgs, prepareFork, forkUnavailable } from './fork-env.mjs';
 
 const PORT = 8566;
 const FORK_RPC = `http://127.0.0.1:${PORT}`;
@@ -63,7 +62,7 @@ function findAnvil() {
 }
 
 async function startAnvil() {
-  const proc = spawn(findAnvil(), anvilForkArgs(PORT), {
+  const proc = spawn(findAnvil(), ['--fork-url', L.RPC_URL, '--port', String(PORT), '--chain-id', String(L.CHAIN_ID), '--silent'], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -73,7 +72,7 @@ async function startAnvil() {
     if (await rpcReachable(FORK_RPC)) {
       // Elysium is an Arbitrum-Orbit-style chain: forked headers have no excessBlobGas, so eth_call on the
       // forked "latest" fails with "Excess blob gas not set". Mining one local block gives anvil a full header.
-      await prepareFork(FORK_RPC);
+      await fetch(FORK_RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'evm_mine', params: [] }) });
       return proc;
     }
     await new Promise((r) => setTimeout(r, 500));
@@ -84,8 +83,8 @@ async function startAnvil() {
 
 async function main() {
   console.log('== lp-helper fork test ==');
-  if (!(await rpcReachable(FORK_SOURCE))) {
-    forkUnavailable('fork test');
+  if (!(await rpcReachable(L.RPC_URL))) {
+    console.log(`SKIP: ${L.RPC_URL} unreachable or wrong chain id`);
     return 0;
   }
   const anvil = await startAnvil();

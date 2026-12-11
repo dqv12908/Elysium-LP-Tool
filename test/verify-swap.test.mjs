@@ -16,7 +16,6 @@ import {
   decodeFunctionData, decodeAbiParameters, encodeAbiParameters, encodeFunctionData, decodeErrorResult, keccak256,
 } from 'viem';
 import * as L from '../lib.mjs';
-import { FORK_SOURCE, anvilForkArgs, prepareFork, forkUnavailable } from './fork-env.mjs';
 
 const PORT = 8569;
 const FORK = `http://127.0.0.1:${PORT}`;
@@ -35,11 +34,11 @@ async function rpc(url, method, params = []) {
 async function reachable(url) { try { return Number((await rpc(url, 'eth_chainId')).result) === L.CHAIN_ID; } catch { return false; } }
 function anvilBin() { const p = join(homedir(), '.foundry', 'bin', process.platform === 'win32' ? 'anvil.exe' : 'anvil'); return existsSync(p) ? p : 'anvil'; }
 async function startAnvil() {
-  const proc = spawn(anvilBin(), anvilForkArgs(PORT), { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(anvilBin(), ['--fork-url', L.RPC_URL, '--port', String(PORT), '--chain-id', String(L.CHAIN_ID), '--silent'], { stdio: ['ignore', 'pipe', 'pipe'] });
   let err = ''; proc.stderr.on('data', (d) => (err += d));
   for (let i = 0; i < 120; i++) {
     if (proc.exitCode !== null) throw new Error('anvil exited: ' + err);
-    if (await reachable(FORK)) { await prepareFork(FORK); return proc; }
+    if (await reachable(FORK)) { await rpc(FORK, 'evm_mine'); return proc; } // Elysium headers lack excessBlobGas
     await new Promise((r) => setTimeout(r, 500));
   }
   proc.kill(); throw new Error('anvil did not start');
@@ -93,7 +92,7 @@ async function main() {
   check('withSlippageDown(quote=1, 100bps) is 0 (dust-only edge)', L.withSlippageDown(1n, 100) === 0n);
   check('buildSwapHype refuses minAmountOut 0', (() => { try { L.buildSwapHype({ out: 'USDC', amountIn: 5n, minAmountOut: 0n, recipient: '0x000000000000000000000000000000000000dEaD', deadline: 1n }); return false; } catch (e) { return /> 0/.test(e.message); } })());
 
-  if (!(await reachable(FORK_SOURCE))) { forkUnavailable(); return summary(); }
+  if (!(await reachable(L.RPC_URL))) { console.log('SKIP fork part: RPC unreachable'); return summary(); }
   const anvil = await startAnvil();
   try { await fork(); } finally { try { anvil.kill(); } catch {} }
   return summary();

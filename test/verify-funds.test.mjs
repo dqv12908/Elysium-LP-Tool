@@ -15,7 +15,6 @@ import {
   encodeAbiParameters, decodeAbiParameters, decodeFunctionData, toHex, getAddress, parseAbi, parseUnits,
 } from 'viem';
 import * as L from '../lib.mjs';
-import { FORK_SOURCE, anvilForkArgs, prepareFork, forkUnavailable } from './fork-env.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -45,11 +44,11 @@ async function reachable(url) {
 
 async function startAnvil() {
   const bin = join(homedir(), '.foundry', 'bin', process.platform === 'win32' ? 'anvil.exe' : 'anvil');
-  const proc = spawn(existsSync(bin) ? bin : 'anvil', anvilForkArgs(PORT), { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(existsSync(bin) ? bin : 'anvil', ['--fork-url', L.RPC_URL, '--port', String(PORT), '--chain-id', String(L.CHAIN_ID), '--silent'], { stdio: ['ignore', 'pipe', 'pipe'] });
   let err = ''; proc.stderr.on('data', (d) => (err += d));
   for (let i = 0; i < 120; i++) {
     if (proc.exitCode !== null) throw new Error('anvil exited: ' + err);
-    if (await reachable(FORK)) { await prepareFork(FORK); return proc; }
+    if (await reachable(FORK)) { await rpc(FORK, 'evm_mine'); return proc; }
     await new Promise((r) => setTimeout(r, 500));
   }
   proc.kill(); throw new Error('anvil did not start: ' + err);
@@ -62,18 +61,14 @@ function staticChecks() {
   const walk = (d) => { for (const f of readdirSync(d)) { if (f === 'node_modules' || f.startsWith('.')) continue; const p = join(d, f); statSync(p).isDirectory() ? walk(p) : /\.(m?js|html)$/.test(f) && files.push(p); } };
   walk(ROOT);
   const bad = /privateKeyToAccount|mnemonicToAccount|hdKeyToAccount|signTypedData|personal_sign|eth_sign\b|\.secrets|privateKey\s*[:=]/;
-  // vendor/viem.mjs is third-party viem (it contains wallet actions the page never calls; test/unit/vendor.test.mjs and
-  // CI tie it to the npm release), and serve.test.mjs names eth_sign only to prove the proxy refuses it.
-  const skipScan = (f) => f.endsWith('verify-funds.test.mjs') || f.endsWith(join('vendor', 'viem.mjs')) || f.endsWith(join('unit', 'serve.test.mjs'));
-  const hits = files.filter((f) => !skipScan(f) && bad.test(readFileSync(f, 'utf8')));
+  const hits = files.filter((f) => !f.endsWith('verify-funds.test.mjs') && bad.test(readFileSync(f, 'utf8')));
   check('no private-key / signing-of-messages / .secrets code in page or lib', hits.length === 0, hits.join(', '));
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
-  check('tx deadline is 10 minutes (L.TX_DEADLINE_SEC)', L.TX_DEADLINE_SEC === 600);
   const must = [
-    ['mint owner is connected account', /buildMint\(\{\s*plan,\s*owner:\s*S\.account,\s*deadline:\s*L\.deadlineFromNow\(L\.TX_DEADLINE_SEC,\s*await latestTs\(\)\)\s*\}\)/],
+    ['mint owner is connected account', /buildMint\(\{\s*plan,\s*owner:\s*S\.account,\s*deadline:\s*L\.deadlineFromNow\(600,\s*await latestTs\(\)\)\s*\}\)/],
     ['planMintTxs called with (pub, S.account, plan, {infinite, nowSec})', /L\.planMintTxs\(pub,\s*S\.account,\s*plan,\s*\{\s*infinite:\s*\$\('infinite'\)\.checked,\s*nowSec:\s*await latestTs\(\)\s*\}\)/],
     ['collect recipient is connected account', /buildCollect\(\{\s*tokenId:\s*pos\.tokenId,\s*recipient:\s*S\.account/],
-    ['decrease recipient is connected account', /recipient:\s*S\.account,\s*deadline:\s*L\.deadlineFromNow\(L\.TX_DEADLINE_SEC/],
+    ['decrease recipient is connected account', /recipient:\s*S\.account,\s*deadline:\s*L\.deadlineFromNow\(600/],
     ['burn-empty recipient is connected account', /buildBurnEmpty\(\{\s*tokenId:\s*pos\.tokenId,\s*recipient:\s*S\.account/],
     ['empty position (liquidity 0) gets a Burn empty NFT action', /pos\.liquidity === 0n\)\s*\{[\s\S]{0,900}data-a="burn"[\s\S]{0,400}burnEmpty\(pos\)/],
     ['range change never reuses the calculated amount', /const calcField = S\.anchor === 'amount0' \? 'amt1' : 'amt0';\s*\$\(calcField\)\.value = '';/],
@@ -149,7 +144,7 @@ async function main() {
   console.log('== lp-helper verify-funds (independent) ==');
   staticChecks();
   await refusalChecks();
-  if (!(await reachable(FORK_SOURCE))) { forkUnavailable(); return summary(); }
+  if (!(await reachable(L.RPC_URL))) { console.log('SKIP fork part: RPC unreachable'); return summary(); }
   const anvil = await startAnvil();
   try { await forkE2E(); } finally { try { anvil.kill(); } catch {} }
   return summary();

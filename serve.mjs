@@ -1,9 +1,7 @@
-// Tiny static server for the LP tool page.  Usage:  node serve.mjs   ->  http://localhost:5199
+// Tiny static server for the LP helper page.  Usage:  node lp-helper/serve.mjs   ->  http://localhost:5199
 // Serves only the whitelisted page files from this directory, bound to localhost.
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,9 +13,7 @@ const FILES = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/lib.mjs': ['lib.mjs', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
-  '/vendor/viem.mjs': ['vendor/viem.mjs', 'text/javascript; charset=utf-8'],
 };
-const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`]);
 
 // Optional private upstream RPC (e.g. Alchemy, dRPC or any Elysium provider). Passed via env at startup so the key never
 // appears in page code; the browser only ever talks to http://localhost:PORT/rpc.
@@ -25,24 +21,6 @@ const UPSTREAM = process.env.UPSTREAM_RPC || 'https://rpc.elysium.kinetiq.xyz';
 const ALLOWED_RPC = new Set(['eth_chainId', 'eth_blockNumber', 'eth_call', 'eth_getBalance', 'eth_getLogs',
   'eth_getCode', 'eth_estimateGas', 'eth_gasPrice', 'eth_maxPriorityFeePerGas', 'eth_feeHistory', 'eth_getBlockByNumber',
   'eth_getTransactionReceipt', 'eth_getTransactionByHash', 'eth_getTransactionCount', 'eth_getStorageAt', 'net_version']);
-
-/** CSP for the page. The inline import map is allowed by its hash, so no inline script runs unless it is that exact text. */
-export function contentSecurityPolicy(html) {
-  const hashes = [...html.matchAll(/<script type="importmap">([\s\S]*?)<\/script>/g)]
-    .map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`);
-  return [
-    "default-src 'none'",
-    `script-src 'self' ${hashes.join(' ')}`.trim(),
-    "style-src 'self' https://fonts.googleapis.com",
-    'font-src https://fonts.gstatic.com',
-    "connect-src 'self' https://rpc.elysium.kinetiq.xyz",
-    "img-src 'self' data:",
-    "base-uri 'none'",
-    "form-action 'none'",
-    "frame-ancestors 'none'",
-  ].join('; ');
-}
-const CSP = contentSecurityPolicy(readFileSync(join(ROOT, 'index.html'), 'utf8'));
 
 async function proxyRpc(req, res) {
   const origin = req.headers.origin;
@@ -64,9 +42,7 @@ async function proxyRpc(req, res) {
   }
 }
 
-export const server = createServer(async (req, res) => {
-  // Defence in depth against DNS rebinding: only answer requests addressed to this machine by name.
-  if (!ALLOWED_HOSTS.has(req.headers.host)) { res.writeHead(421, { 'content-type': 'text/plain' }).end('misdirected request'); return; }
+const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
   if (path === '/favicon.ico') { res.writeHead(204).end(); return; }
   if (path === '/rpc' && req.method === 'POST') { await proxyRpc(req, res); return; }
@@ -82,8 +58,6 @@ export const server = createServer(async (req, res) => {
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
-      'x-frame-options': 'DENY',
-      'content-security-policy': CSP,
     });
     res.end(req.method === 'HEAD' ? undefined : body);
   } catch (e) {
@@ -91,8 +65,6 @@ export const server = createServer(async (req, res) => {
   }
 });
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  server.listen(PORT, '127.0.0.1', () => {
-    console.log(`Elysium LP Tool running at http://localhost:${PORT}  (Ctrl+C to stop)  rpc: ${process.env.UPSTREAM_RPC ? 'private upstream' : 'public'}`);
-  });
-}
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`LP helper running at http://localhost:${PORT}  (Ctrl+C to stop)  rpc: ${process.env.UPSTREAM_RPC ? 'private upstream' : 'public'}`);
+});

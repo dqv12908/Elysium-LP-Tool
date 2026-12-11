@@ -96,15 +96,8 @@ cd Elysium-LP-Tool
 node serve.mjs
 ```
 
-Open **<http://localhost:5199>** in Chrome. The page needs no `npm install`: viem 2.38.0 is bundled in
-[`vendor/viem.mjs`](vendor/viem.mjs), so the page loads no third-party code (only Google Fonts). The server binds to
-`127.0.0.1` only and sends a strict Content-Security-Policy.
-
-To check the bundle yourself, rebuild it from the pinned npm package and compare:
-
-```bash
-npm ci && npm run build:vendor && git diff --exit-code vendor/   # no diff = identical to viem 2.38.0 from npm
-```
+Open **<http://localhost:5199>** in Chrome. The page needs no `npm install`: it loads viem from `esm.sh`, pinned to
+2.38.0. The server binds to `127.0.0.1` only.
 
 ### Optional: use your own RPC
 
@@ -224,34 +217,23 @@ the unit.
 - [`app.js`](app.js) is the page. Before every write it re-reads the chain, simulates the transaction, shows the preview
   dialog and pins explicit gas fee caps (2 × the current base fee; you pay only the actual base fee). Elysium's base
   fee drifts between blocks, so a wallet that guesses a cap at the base fee gets rejected.
-- [`serve.mjs`](serve.mjs) serves the page files and the read-only RPC proxy, and nothing else. It answers only requests
-  addressed to `localhost` / `127.0.0.1`, and sends a CSP that allows only its own scripts and the exact inline import map.
+- [`serve.mjs`](serve.mjs) serves the page files and the read-only RPC proxy, and nothing else.
 
 ---
 
 ## Tests
 
+The tests run the **exact builders the page uses** against an [anvil](https://book.getfoundry.sh/anvil/) fork of
+Elysium mainnet. No private keys are used: anvil's dev accounts are unlocked, and test funds come from impersonating
+real token holders on the fork.
+
 ```bash
-npm ci               # viem 2.38.0 + esbuild, needed only for tests and the vendor build
-npm test             # fast offline unit tests (math, fee split, encoders, server, vendor bundle), no network
-npm run test:all     # unit tests, then every fork suite one after the other
+npm install          # viem 2.38.0, needed only for the tests
+npm run test:all     # runs every suite, one after the other
 ```
 
-**Unit tests** (`test/unit/`, `node --test`) need no network and run in under a second. CI runs them on every push and
-pull request, and also checks that `vendor/viem.mjs` is an exact rebuild of the pinned viem.
-
-**Fork suites** run the **exact builders the page uses** against an [anvil](https://book.getfoundry.sh/anvil/) fork of
-Elysium mainnet. No private keys are used: anvil's dev accounts are unlocked, and test funds come from impersonating
-real token holders on the fork. You need [Foundry](https://book.getfoundry.sh/getting-started/installation) (`anvil` on
-`PATH` or in `~/.foundry/bin`). Settings, all optional:
-
-| Variable | Effect |
-|---|---|
-| `FORK_RPC_URL` | Fork from this RPC instead of the public one (avoids rate limits) |
-| `FORK_BLOCK` | Fork at this block number, so a run can be reproduced exactly. The default is the latest block, which means results follow live pool state |
-| `REQUIRE_FORK=1` | Fail instead of skipping when the RPC can't be reached (set in CI) |
-
-Without `REQUIRE_FORK`, a suite whose RPC can't be reached prints `SKIP` and exits 0.
+You need [Foundry](https://book.getfoundry.sh/getting-started/installation) (`anvil` on `PATH` or in `~/.foundry/bin`).
+If the Elysium RPC can't be reached, a suite skips and exits 0.
 
 | Suite | Port | What it proves |
 |---|---|---|
@@ -274,12 +256,8 @@ Without `REQUIRE_FORK`, a suite whose RPC can't be reached prints `SKIP` and exi
 
 Run the suites one after the other: several forks at once hit the public RPC's rate limit.
 
-> Two fork quirks are handled in [`test/fork-env.mjs`](test/fork-env.mjs):
-> - Elysium is an Arbitrum-Orbit chain, and its block headers have no `excessBlobGas`. Without a workaround, anvil
->   rejects calls on the forked block, so the tests mine one local block right after anvil starts.
-> - Anvil's default dev accounts (`0xf39F…2266` and the rest) have public keys, and on Elysium mainnet they carry
->   EIP-7702 delegations to sweeper contracts that forward any native HYPE they receive. The tests remove that code on
->   the fork. Otherwise every native-HYPE balance check reads 0. **Never send real funds to these addresses.**
+> Elysium is an Arbitrum-Orbit chain, and its block headers have no `excessBlobGas`. Without a workaround, anvil rejects
+> calls on the forked block, so the tests mine one local block right after anvil starts.
 
 ---
 

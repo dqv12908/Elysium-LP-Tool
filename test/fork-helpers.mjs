@@ -8,7 +8,6 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createPublicClient, createWalletClient, createTestClient, http, getAddress, toHex } from 'viem';
 import * as L from '../lib.mjs';
-import { anvilForkArgs, prepareFork } from './fork-env.mjs';
 
 export async function rpc(url, method, params = []) {
   const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
@@ -26,16 +25,16 @@ function anvilBin() {
   const p = join(homedir(), '.foundry', 'bin', process.platform === 'win32' ? 'anvil.exe' : 'anvil');
   return existsSync(p) ? p : 'anvil';
 }
-/** anvil fork (see fork-env.mjs) on `port`, prepared for the tests by prepareFork. */
+/** anvil --fork-url <public RPC> on `port`; mines one block (Elysium headers lack excessBlobGas). */
 export async function startAnvil(port) {
   const url = `http://127.0.0.1:${port}`;
-  const proc = spawn(anvilBin(), anvilForkArgs(port), { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(anvilBin(), ['--fork-url', L.RPC_URL, '--port', String(port), '--chain-id', String(L.CHAIN_ID), '--silent'], { stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   proc.stderr.on('data', (d) => (err += d));
   for (let i = 0; i < 120; i++) {
     if (proc.exitCode !== null) throw new Error('anvil exited: ' + err);
     if (await reachable(url)) {
-      await prepareFork(url);
+      await rpc(url, 'evm_mine');
       return { proc, url };
     }
     await new Promise((r) => setTimeout(r, 500));

@@ -1,4 +1,4 @@
-// Elysium LP Tool – page logic. All math/encoding lives in lib.mjs.
+// Elysium LP helper – page logic. All math/encoding lives in lib.mjs.
 import { createPublicClient, createWalletClient, custom, http, fallback, formatUnits, parseUnits, getAddress } from 'viem';
 import * as L from './lib.mjs';
 
@@ -81,7 +81,7 @@ const slipBps = () => {
   return Math.round(v * 100);
 };
 const latestTs = async () => Number((await pub.getBlock()).timestamp);
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 /** amount of a pool's quote token (USDC or HYPE) */
 const fmtQ = (pool, x, d = 6) => `${L.fmtAmount(x, L.LP_POOLS[pool].token0.decimals, d)} ${L.LP_POOLS[pool].token0.symbol}`;
 
@@ -222,18 +222,6 @@ async function findMetaMask() {
   return legacy ? { provider: legacy, name: 'MetaMask' } : null;
 }
 
-// Single place that binds wallet events, so switching or re-detecting the provider never leaves two handler sets.
-const onAccountsChanged = (a) => onAccounts(a);
-const onChainChanged = () => { updateChainBadge(); recalc(); };
-function attachProvider(provider) {
-  if (S.eth === provider) return;
-  S.eth?.removeListener?.('accountsChanged', onAccountsChanged);
-  S.eth?.removeListener?.('chainChanged', onChainChanged);
-  S.eth = provider;
-  S.eth.on?.('accountsChanged', onAccountsChanged);
-  S.eth.on?.('chainChanged', onChainChanged);
-}
-
 async function connect() {
   const found = await findMetaMask();
   if (!found) {
@@ -241,7 +229,11 @@ async function connect() {
     toast(`MetaMask not found${others ? ` (detected: ${others})` : ''}. Install/enable MetaMask in this Chrome profile, or disable the other wallet extension for this page.`, true);
     return;
   }
-  attachProvider(found.provider);
+  if (S.eth !== found.provider) {
+    S.eth = found.provider;
+    S.eth.on?.('accountsChanged', (a) => onAccounts(a));
+    S.eth.on?.('chainChanged', () => { updateChainBadge(); recalc(); });
+  }
   try {
     const accts = await S.eth.request({ method: 'eth_requestAccounts' });
     await onAccounts(accts);
@@ -830,7 +822,7 @@ async function reviewMint() {
       lis[i].className = 'active';
       if (txs[i].kind === 'mint') {
         // deadline relative to the chain clock at signing time
-        const fresh = L.buildMint({ plan, owner: S.account, deadline: L.deadlineFromNow(L.TX_DEADLINE_SEC, await latestTs()) });
+        const fresh = L.buildMint({ plan, owner: S.account, deadline: L.deadlineFromNow(600, await latestTs()) });
         // native HYPE pool: exact gas estimate + reserve check (balance - value - gas >= reserve), pins req.tx
         await L.guardNativeMint(pub, fresh, S.account);
         Object.assign(txs[i], fresh);
@@ -1011,7 +1003,7 @@ async function collect(pos) {
   try {
     const state = await L.readPoolState(pub, undefined, poolIdOfPos(pos));
     const fresh = await L.readPosition(pub, pos.tokenId, state, pos.lpPool);
-    const req = L.buildCollect({ tokenId: pos.tokenId, recipient: S.account, deadline: L.deadlineFromNow(L.TX_DEADLINE_SEC, await latestTs()), expectedFees: fresh.fees, pool: pos.lpPool });
+    const req = L.buildCollect({ tokenId: pos.tokenId, recipient: S.account, deadline: L.deadlineFromNow(600, await latestTs()), expectedFees: fresh.fees, pool: pos.lpPool });
     await sendTx(req);
   } catch (e) {
     toast(errMsg(e), true);
@@ -1036,7 +1028,7 @@ async function remove(pos, pct, burn) {
       amount0Min: d.amount0Min,
       amount1Min: d.amount1Min,
       recipient: S.account,
-      deadline: L.deadlineFromNow(L.TX_DEADLINE_SEC, await latestTs()),
+      deadline: L.deadlineFromNow(600, await latestTs()),
       burn: burn && pct === 100,
       expected: { ...d.expected, fees: fresh.fees },
       pool: pos.lpPool,
@@ -1057,7 +1049,7 @@ async function burnEmpty(pos) {
     const state = await L.readPoolState(pub, undefined, poolIdOfPos(pos));
     const fresh = await L.readPosition(pub, pos.tokenId, state, pos.lpPool);
     if (fresh.liquidity !== 0n) throw new Error('This position has liquidity again. Use Remove 100% with "burn NFT" ticked instead.');
-    const req = L.buildBurnEmpty({ tokenId: pos.tokenId, recipient: S.account, deadline: L.deadlineFromNow(L.TX_DEADLINE_SEC, await latestTs()), pool: pos.lpPool });
+    const req = L.buildBurnEmpty({ tokenId: pos.tokenId, recipient: S.account, deadline: L.deadlineFromNow(600, await latestTs()), pool: pos.lpPool });
     const receipt = await sendTx(req);
     if (receipt) saveIds(loadIds().filter((x) => x !== pos.tokenId.toString()));
   } catch (e) {
@@ -1436,7 +1428,7 @@ async function runMigStep() {
         amount0Min: d.amount0Min,
         amount1Min: d.amount1Min,
         recipient: S.account,
-        deadline: L.deadlineFromNow(L.TX_DEADLINE_SEC, await latestTs()),
+        deadline: L.deadlineFromNow(600, await latestTs()),
         burn: true,
         expected: { ...d.expected, fees: fresh.fees },
         pool: 'USDC',
@@ -1472,7 +1464,7 @@ async function runMigStep() {
       let receipt;
       for (let i = 0; i < txs.length; i++) {
         if (txs[i].kind === 'mint') {
-          const fresh = L.buildMint({ plan, owner: S.account, deadline: L.deadlineFromNow(L.TX_DEADLINE_SEC, await latestTs()) });
+          const fresh = L.buildMint({ plan, owner: S.account, deadline: L.deadlineFromNow(600, await latestTs()) });
           await L.guardNativeMint(pub, fresh, S.account);
           Object.assign(txs[i], fresh);
           txs[i].onHash = savePending('c');
@@ -1600,7 +1592,9 @@ function wire() {
   // Silent reconnect only if MetaMask itself (not Phantom etc.) already authorised this page.
   findMetaMask().then((found) => {
     if (!found) { setCheck('chkChain', null, 'MetaMask not detected (read-only)'); return; }
-    attachProvider(found.provider);
+    S.eth = found.provider;
+    S.eth.on?.('accountsChanged', (a) => onAccounts(a));
+    S.eth.on?.('chainChanged', () => { updateChainBadge(); recalc(); });
     S.eth.request({ method: 'eth_accounts' }).then((a) => a?.length && onAccounts(a)).catch(() => {});
   });
 }

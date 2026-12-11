@@ -15,7 +15,6 @@
 
 import { getAddress, decodeAbiParameters, decodeFunctionData } from 'viem';
 import * as L from '../lib.mjs';
-import { FORK_SOURCE, forkUnavailable } from './fork-env.mjs';
 import { reachable, startAnvil, forkClients, fundFromHolders, makeTrader, mintLikePage } from './fork-helpers.mjs';
 
 const PORT = 8572;
@@ -135,7 +134,7 @@ function staticChecks() {
 async function main() {
   console.log('== lp-helper tool fee test ==');
   staticChecks();
-  if (!(await reachable(FORK_SOURCE))) { forkUnavailable(); return summary(); }
+  if (!(await reachable(L.RPC_URL))) { console.log('SKIP fork part: RPC unreachable'); return summary(); }
   const { proc, url } = await startAnvil(PORT);
   process.on('SIGINT', () => { try { proc.kill(); } catch {} process.exit(130); });
   try { await fork(url); } finally { try { proc.kill(); } catch {} }
