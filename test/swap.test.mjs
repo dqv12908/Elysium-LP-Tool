@@ -10,6 +10,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createPublicClient, createWalletClient, createTestClient, http, getAddress, parseAbi } from 'viem';
 import * as L from '../lib.mjs';
+import { FORK_SOURCE, anvilForkArgs, prepareFork, forkUnavailable } from './fork-env.mjs';
 
 const PORT = 8566;
 const FORK_RPC = `http://127.0.0.1:${PORT}`;
@@ -41,14 +42,14 @@ function findAnvil() {
   return existsSync(local) ? local : 'anvil';
 }
 async function startAnvil() {
-  const proc = spawn(findAnvil(), ['--fork-url', L.RPC_URL, '--port', String(PORT), '--chain-id', String(L.CHAIN_ID), '--silent'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(findAnvil(), anvilForkArgs(PORT), { stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   proc.stderr.on('data', (d) => (stderr += d));
   for (let i = 0; i < 120; i++) {
     if (proc.exitCode !== null) throw new Error('anvil exited: ' + stderr);
     if (await rpcReachable(FORK_RPC)) {
       // Elysium headers lack excessBlobGas: mine one local block so calls on "latest" work.
-      await fetch(FORK_RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'evm_mine', params: [] }) });
+      await prepareFork(FORK_RPC);
       return proc;
     }
     await new Promise((r) => setTimeout(r, 500));
@@ -60,8 +61,8 @@ async function startAnvil() {
 async function main() {
   console.log('== lp-helper swap (Step 1) fork test ==');
   staticChecks();
-  if (!(await rpcReachable(L.RPC_URL))) {
-    console.log(`SKIP fork part: ${L.RPC_URL} unreachable or wrong chain id`);
+  if (!(await rpcReachable(FORK_SOURCE))) {
+    forkUnavailable();
     return summary();
   }
   const anvil = await startAnvil();

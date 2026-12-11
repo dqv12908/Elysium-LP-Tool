@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 6 * * 1' # weekly fork run against current mainnet state
+  workflow_dispatch:
+    inputs:
+      fork_block:
+        description: 'Optional Elysium block number to fork at (empty = latest)'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Unit tests + vendor check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run test:unit
+      - name: vendor/viem.mjs is a reproducible build of the pinned viem
+        run: |
+          npm run build:vendor
+          git diff --exit-code -- vendor/
+
+  fork:
+    name: Fork tests (anvil)
+    # The fork suites hit the Elysium RPC hard; run them on demand and weekly, not on every PR.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      REQUIRE_FORK: '1'
+      FORK_BLOCK: ${{ inputs.fork_block }}
+      FORK_RPC_URL: ${{ secrets.ELYSIUM_RPC_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: foundry-rs/foundry-toolchain@v1
+      - run: npm ci
+      - run: npm run test:all
