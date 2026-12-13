@@ -192,7 +192,7 @@ async function forkE2E() {
   const start0 = await bal(L.ADDR.USDC), start1 = await bal(L.ADDR.KNTQ);
   check('user funded', start0 >= 200_000000n && start1 >= 1500n * 10n ** 18n, `${L.fmtUsdc(start0)} USDC ${L.fmtKntq(start1)} KNTQ`);
   const posm0 = await posmBal();
-  let pulled0 = 0n, pulled1 = 0n, got0 = 0n, got1 = 0n, fee0 = 0n, fee1 = 0n;
+  let pulled0 = 0n, pulled1 = 0n, got0 = 0n, got1 = 0n;
 
   // == app.js reviewMint (no dialog) ==
   async function mintLikePage(label, preset, inputs, custom = {}) {
@@ -322,19 +322,13 @@ async function forkE2E() {
     const fresh = await L.readPosition(pub, p.tokenId, state);
     const req = L.buildCollect({ tokenId: p.tokenId, recipient: USER, deadline: L.deadlineFromNow(600, await latestTs()), expectedFees: fresh.fees });
     const du = decodeUnlock(req);
-    const tf = L.toolFeeSplit(fresh.fees);
     const tp = decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], du.params.at(-1));
-    const takes = du.params.slice(1, -1).map((x) => decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint256' }], x));
-    const expActs = ['1', ...(tf.fee0 > 0n ? ['14'] : []), ...(tf.fee1 > 0n ? ['14'] : []), '17'].join();
-    check(`${p.label}: collect = [DECREASE_LIQUIDITY(0), TAKE(fee) per currency with fee > 0, TAKE_PAIR -> user]`, du.actions.join() === expActs && getAddress(tp[2]) === USER && decodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], du.params[0])[1] === 0n &&
-      takes.every((t) => getAddress(t[1]) === L.FEE_RECIPIENT && t[2] > 0n), du.actions.join());
+    check(`${p.label}: collect = [DECREASE_LIQUIDITY(0), TAKE_PAIR -> user]`, du.actions.join() === '1,17' && getAddress(tp[2]) === USER && decodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], du.params[0])[1] === 0n, du.actions.join());
     const b0 = await bal(L.ADDR.USDC), b1 = await bal(L.ADDR.KNTQ);
-    const f0 = await bal(L.ADDR.USDC, L.FEE_RECIPIENT), f1 = await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT);
     await sendTx(req);
     const g0 = (await bal(L.ADDR.USDC)) - b0, g1 = (await bal(L.ADDR.KNTQ)) - b1;
     got0 += g0; got1 += g1;
-    fee0 += tf.fee0; fee1 += tf.fee1;
-    check(`${p.label}: collected == computed fees − 10% tool fee; fee recipient got exactly the 10%`, g0 === tf.user0 && g1 === tf.user1 && (await bal(L.ADDR.USDC, L.FEE_RECIPIENT)) - f0 === tf.fee0 && (await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT)) - f1 === tf.fee1, `${L.fmtUsdc(g0, 6)} USDC + ${L.fmtKntq(g1, 8)} KNTQ`);
+    check(`${p.label}: collected == 100% of the computed fees`, g0 === fresh.fees.amount0 && g1 === fresh.fees.amount1, `${L.fmtUsdc(g0, 6)} USDC + ${L.fmtKntq(g1, 8)} KNTQ`);
     if (p !== single) check(`${p.label}: in-range position earned fees`, g0 > 0n || g1 > 0n);
     check(`${p.label}: liquidity unchanged by collect`, (await posL(p.tokenId)) === p.plan.liquidity);
   }
@@ -347,20 +341,14 @@ async function forkE2E() {
     const d = L.planDecrease(state, fresh, liquidity, 100);
     const req = L.buildDecrease({ tokenId: p.tokenId, liquidity, amount0Min: d.amount0Min, amount1Min: d.amount1Min, recipient: USER, deadline: L.deadlineFromNow(600, await latestTs()), burn: burn && pct === 100, expected: { ...d.expected, fees: fresh.fees } });
     const du = decodeUnlock(req);
-    const tf = L.toolFeeSplit(fresh.fees);
     const tp = decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], du.params.at(-1));
-    const feeActs = [...(tf.fee0 > 0n ? ['14'] : []), ...(tf.fee1 > 0n ? ['14'] : [])];
-    const feeSeg = feeActs.length ? ['1', ...feeActs, '17'] : [];
-    check(`${p.label} remove ${pct}%${burn ? '+burn' : ''}: actions ${du.actions.join(',')} = [fees-only DECREASE(0) + fee TAKEs + TAKE_PAIR if a fee share > 0] + DECREASE${burn ? ' + BURN' : ''} + TAKE_PAIR -> user`,
-      du.actions.join() === [...feeSeg, ...(burn ? ['1', '3'] : ['1']), '17'].join() && getAddress(tp[2]) === USER && (!feeSeg.length || decodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], du.params[0])[1] === 0n));
+    check(`${p.label} remove ${pct}%${burn ? '+burn' : ''}: actions ${du.actions.join(',')} = DECREASE${burn ? ' + BURN' : ''} + TAKE_PAIR -> user`,
+      du.actions.join() === [...(burn ? ['1', '3'] : ['1']), '17'].join() && getAddress(tp[2]) === USER);
     const b0 = await bal(L.ADDR.USDC), b1 = await bal(L.ADDR.KNTQ);
-    const f0 = await bal(L.ADDR.USDC, L.FEE_RECIPIENT), f1 = await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT);
     await sendTx(req);
     const g0 = (await bal(L.ADDR.USDC)) - b0, g1 = (await bal(L.ADDR.KNTQ)) - b1;
     got0 += g0; got1 += g1;
-    fee0 += tf.fee0; fee1 += tf.fee1;
-    check(`${p.label} remove ${pct}%: received == expected principal + 90% of fees, >= mins; fee recipient got 10% of the fees`, g0 === d.expected.amount0 + tf.user0 && g1 === d.expected.amount1 + tf.user1 && g0 >= d.amount0Min && g1 >= d.amount1Min &&
-      (await bal(L.ADDR.USDC, L.FEE_RECIPIENT)) - f0 === tf.fee0 && (await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT)) - f1 === tf.fee1, `${L.fmtUsdc(g0, 6)} USDC + ${L.fmtKntq(g1, 6)} KNTQ`);
+    check(`${p.label} remove ${pct}%: received == expected principal + 100% of fees, >= mins`, g0 === d.expected.amount0 + fresh.fees.amount0 && g1 === d.expected.amount1 + fresh.fees.amount1 && g0 >= d.amount0Min && g1 >= d.amount1Min, `${L.fmtUsdc(g0, 6)} USDC + ${L.fmtKntq(g1, 6)} KNTQ`);
     const own = await ownerOf(p.tokenId);
     if (burn) check(`${p.label}: NFT burned`, own === null);
     else check(`${p.label}: NFT still owned by user, liquidity == ${fresh.liquidity - liquidity}`, own && getAddress(own) === USER && (await posL(p.tokenId)) === fresh.liquidity - liquidity);
@@ -400,7 +388,6 @@ async function forkE2E() {
   check('exact accounting: end = start - deposited + collected + withdrawn (KNTQ)', end1 === start1 - pulled1 + got1, `${end1} vs ${start1 - pulled1 + got1}`);
   const fs = await L.readPoolState(pub);
   const vin = L.usdValue(start0, start1, fs.sqrtPriceX96), vout = L.usdValue(end0, end1, fs.sqrtPriceX96);
-  log(`tool fees paid over the run: ${L.fmtUsdc(fee0, 6)} USDC + ${L.fmtKntq(fee1, 8)} KNTQ (10% of the earned fees, never principal)`);
   check('user total value within 2% of start (at final price)', Math.abs(vout - vin) / vin < 0.02, `$${vin.toFixed(4)} -> $${vout.toFixed(4)}`);
   const pa = await posmBal();
   check('PositionManager token balances unchanged (no funds parked in helper path)', pa[0] === posm0[0] && pa[1] === posm0[1], `${pa} vs ${posm0}`);

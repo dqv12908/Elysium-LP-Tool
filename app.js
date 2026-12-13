@@ -75,6 +75,12 @@ function parseAmt(str, dec) {
 }
 const trimZeros = (s) => (s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s);
 const short = (a) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+/** Marks the selected button of a segmented control (visual .active + aria-pressed for screen readers). */
+const setSeg = (groupId, isOn) => document.querySelectorAll(`#${groupId} .seg-btn`).forEach((x) => {
+  const on = !!isOn(x);
+  x.classList.toggle('active', on);
+  x.setAttribute('aria-pressed', String(on));
+});
 const slipBps = () => {
   const v = Number($('slip').value);
   if (!(v >= 0.05 && v <= 20)) throw new Error('Slippage must be between 0.05% and 20%');
@@ -185,7 +191,7 @@ function selectLp(pool) {
   if (pool === S.lp || !L.LP_POOLS[pool]) return;
   S.lp = pool;
   try { localStorage.setItem('lp-helper:v1:lpPool', pool); } catch {}
-  document.querySelectorAll('#lpPools .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.pool === pool));
+  setSeg('lpPools', (x) => x.dataset.pool === pool);
   // amounts and a custom range belong to the old pool: never carry them over
   $('amt0').value = '';
   $('amt1').value = '';
@@ -356,7 +362,7 @@ function confirmTx(req) {
     for (const line of p.lines) {
       const li = document.createElement('li');
       li.textContent = line;
-      if (/^(Tool fee|You receive)/.test(line)) li.className = 'fee-line';
+      if (/^You receive/.test(line)) li.className = 'receive-line';
       $('mLines').appendChild(li);
     }
     const sim = $('mSim');
@@ -935,9 +941,6 @@ async function renderPositions() {
       const d = L.describeRange(pos.tickLower, pos.tickUpper, pl, L.usdPerQuote(pl, S.hypeUsd));
       const usd = L.poolUsdValue(pl, pos.amounts.amount0, pos.amounts.amount1, st.sqrtPriceX96, S.hypeUsd);
       const feesUsd = L.poolUsdValue(pl, pos.fees.amount0, pos.fees.amount1, st.sqrtPriceX96, S.hypeUsd);
-      // what Collect / Remove would pay out of these fees: 90% to you, 10% tool fee (same math as the tx builders)
-      const tf = L.toolFeeSplit(pos.fees);
-      const userFeesUsd = L.poolUsdValue(pl, tf.user0, tf.user1, st.sqrtPriceX96, S.hypeUsd);
       const status = pos.liquidity === 0n ? ['closed', 'empty'] : pos.inRange ? ['in', 'in range · earning'] : ['out', 'out of range · not earning'];
       card.innerHTML = `
         <div class="pos-head"><span class="pos-id">#${id} <span class="pill pool">${L.LP_POOLS[pl].label}</span></span><span class="pill ${status[0]}">${status[1]}</span></div>
@@ -946,7 +949,6 @@ async function renderPositions() {
           <dt>Liquidity</dt><dd class="mono">${pos.liquidity}</dd>
           <dt>Current amounts</dt><dd>${fmtQ(pl, pos.amounts.amount0)} + ${L.fmtKntq(pos.amounts.amount1, 6)} KNTQ ≈ ${fmtUsd(usd)}</dd>
           <dt>Uncollected fees</dt><dd>${fmtQ(pl, pos.fees.amount0)} + ${L.fmtKntq(pos.fees.amount1, 6)} KNTQ ≈ ${fmtUsd(feesUsd)}</dd>
-          <dt>You receive 90%</dt><dd>${fmtQ(pl, tf.user0)} + ${L.fmtKntq(tf.user1, 6)} KNTQ ≈ ${fmtUsd(userFeesUsd)} <span class="muted small">· tool fee 10%: ${fmtQ(pl, tf.fee0)} + ${L.fmtKntq(tf.fee1, 6)} KNTQ, taken only when you collect or remove</span></dd>
           ${mine ? '' : `<dt>Owner</dt><dd class="mono small">${owner} (not you — read only)</dd>`}
         </dl>`;
       if (mine && pos.liquidity === 0n) {
@@ -1011,6 +1013,7 @@ async function collect(pos) {
   try {
     const state = await L.readPoolState(pub, undefined, poolIdOfPos(pos));
     const fresh = await L.readPosition(pub, pos.tokenId, state, pos.lpPool);
+    if (fresh.fees.amount0 === 0n && fresh.fees.amount1 === 0n) throw new Error('No fees to collect yet.');
     const req = L.buildCollect({ tokenId: pos.tokenId, recipient: S.account, deadline: L.deadlineFromNow(L.TX_DEADLINE_SEC, await latestTs()), expectedFees: fresh.fees, pool: pos.lpPool });
     await sendTx(req);
   } catch (e) {
@@ -1326,7 +1329,7 @@ async function refreshMigration() {
   }
   if (!m) { $('migrateCard').classList.add('hidden'); return; }
   S.migPreset = m.rec.preset || 'full';
-  document.querySelectorAll('#migPresets .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.p === S.migPreset));
+  setSeg('migPresets', (x) => x.dataset.p === S.migPreset);
   $('migTitle').textContent = `Move position #${m.rec.tokenId} → KNTQ/HYPE 0.8%`;
   const label = (done, next, text) => `<li class="${done ? 'done' : next ? 'active' : ''}">${text}${done ? ' ✓' : next ? ' ← next' : ''}</li>`;
   const next = m.problem ? null : m.pending ? m.pending.step : !m.aDone ? 'a' : !m.bDone ? 'b' : !m.cDone ? 'c' : null;
@@ -1378,8 +1381,7 @@ async function refreshMigration() {
   const bps = migSlipBps();
   const pl = est.plan;
   const rows = [];
-  if (est.removeOut) rows.push(['(a) you get back', `${L.fmtUsdc(est.removeOut.amount0, 6)} USDC + ${L.fmtKntq(est.removeOut.amount1, 6)} KNTQ (principal + 90% of the earned fees; principal min ${L.fmtUsdc(est.removeOut.min0, 4)} + ${L.fmtKntq(est.removeOut.min1, 4)})`]);
-  if (est.toolFee) rows.push([`(a) tool fee (${Number(L.TOOL_FEE_BPS) / 100}% of earned fees)`, `${L.fmtUsdc(est.toolFee.fee0, 6)} USDC + ${L.fmtKntq(est.toolFee.fee1, 6)} KNTQ ≈ ${fmtUsd(est.toolFeeUsd)} → ${short(L.FEE_RECIPIENT)}`]);
+  if (est.removeOut) rows.push(['(a) you get back', `${L.fmtUsdc(est.removeOut.amount0, 6)} USDC + ${L.fmtKntq(est.removeOut.amount1, 6)} KNTQ (principal + all earned fees; principal min ${L.fmtUsdc(est.removeOut.min0, 4)} + ${L.fmtKntq(est.removeOut.min1, 4)})`]);
   if (est.usdcIn > 0n) rows.push(['(b) swap', `${L.fmtUsdc(est.usdcIn, 6)} USDC → ≈ ${fmtHype(est.quote)} (fee 0.3% + impact: −${est.swapFeeImpactPct.toFixed(3)}%; min ${fmtHype(L.withSlippageDown(est.quote, bps))})`]);
   rows.push(['(c) new position', `${fmtHype(pl.amount0)} + ${L.fmtKntq(pl.amount1, 6)} KNTQ ≈ ${fmtUsd(est.positionUsd)} · ${rangeLabel(S.migPreset)}`]);
   const hypeSrc = m.bDone && m.rec.hypeReceived === undefined
@@ -1389,7 +1391,7 @@ async function refreshMigration() {
   rows.push(['Leftovers (stay in wallet)', `${fmtHype(pl.leftover0)} + ${L.fmtKntq(pl.leftover1, 6)} KNTQ ≈ ${fmtUsd(est.leftoverUsd)}${est.extraHype > 0n ? `; plus ${fmtHype(est.extraHype)} of the swapped HYPE tops up the reserve / pays gas` : ''}`]);
   rows.push(['Value moved (before)', fmtUsd(est.before)]);
   rows.push(['Value after (position + leftovers − gas)', fmtUsd(est.after)]);
-  rows.push(['Estimated cost', `${fmtUsd(est.costUsd)} (${est.costPct.toFixed(2)}%) = swap fee + impact ${fmtUsd(est.swapCostUsd)} + gas ≈ ${fmtUsd(est.gasUsd)}${est.toolFee ? ` + tool fee ${fmtUsd(est.toolFeeUsd)}` : ''}; worst case with ${(bps / 100).toFixed(2)}% slippage ≈ ${fmtUsd(est.costUsd + (est.before * bps) / 10000)}`]);
+  rows.push(['Estimated cost', `${fmtUsd(est.costUsd)} (${est.costPct.toFixed(2)}%) = swap fee + impact ${fmtUsd(est.swapCostUsd)} + gas ≈ ${fmtUsd(est.gasUsd)}; worst case with ${(bps / 100).toFixed(2)}% slippage ≈ ${fmtUsd(est.costUsd + (est.before * bps) / 10000)}`]);
   sumEl.innerHTML = `<table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join('')}</table>
     <p class="hint">Values price KNTQ at the KNTQ/HYPE pool ($${est.kntqUsdTarget.toFixed(5)}) and HYPE at $${est.hypeUsd.toFixed(4)}.
     The KNTQ/USDC pool prices KNTQ at $${est.kntqUsdSource.toFixed(5)} (${est.priceGapPct >= 0 ? '+' : ''}${est.priceGapPct.toFixed(2)}% gap). That gap changes how the
@@ -1513,12 +1515,12 @@ function wire() {
     const b = e.target.closest('[data-pool]');
     if (b) selectLp(b.dataset.pool);
   });
-  document.querySelectorAll('#lpPools .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.pool === S.lp));
+  setSeg('lpPools', (x) => x.dataset.pool === S.lp);
   $('presets').addEventListener('click', (e) => {
     const b = e.target.closest('[data-p]');
     if (!b) return;
     S.preset = b.dataset.p;
-    document.querySelectorAll('#presets .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+    setSeg('presets', (x) => x === b);
     $('customRow').classList.toggle('hidden', S.preset !== 'custom');
     recalc();
   });
@@ -1588,11 +1590,6 @@ function wire() {
     $('addTokenId').value = '';
     openMigration(v).catch((e) => toast(errMsg(e), true));
   });
-  for (const el of document.querySelectorAll('[data-fee-recipient]')) {
-    el.href = L.addrUrl(L.FEE_RECIPIENT);
-    el.textContent = L.FEE_RECIPIENT;
-  }
-  for (const el of document.querySelectorAll('[data-fee-pct]')) el.textContent = `${Number(L.TOOL_FEE_BPS) / 100}%`;
   for (const [id, a] of [['lPm', L.ADDR.POOL_MANAGER], ['lPosm', L.ADDR.POSITION_MANAGER], ['lP2', L.ADDR.PERMIT2], ['lUr', L.UNIVERSAL_ROUTER]]) {
     $(id).href = L.addrUrl(a);
     $(id).textContent = a;

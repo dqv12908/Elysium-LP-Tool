@@ -1,8 +1,10 @@
 # Further suggestions
 
-Follow-ups not done in the PR that added this file. That PR vendored viem, added a CSP and a `Host` check, added
-offline unit tests and CI, fixed the fork tests (EIP-7702 sweeper on anvil's dev accounts), and added `FORK_BLOCK`,
-`FORK_RPC_URL` and `REQUIRE_FORK`. Ordered by priority.
+Follow-ups still open. Done so far: viem vendored, a CSP and a `Host` check, offline unit tests and CI, fork-test fixes
+(EIP-7702 sweeper on anvil's dev accounts), `FORK_BLOCK` / `FORK_RPC_URL` / `REQUIRE_FORK`; then the 10% tool fee was
+removed (payouts are a single `TAKE_PAIR` to the owner), Google Fonts were dropped for system fonts (CSP is now `'self'`
+plus the Elysium RPC), GitHub Actions are pinned by commit SHA with Dependabot, and the page got `aria-live` regions,
+a labelled dialog and `aria-pressed` on segmented controls. Ordered by priority.
 
 ## Security
 
@@ -11,12 +13,9 @@ offline unit tests and CI, fixed the fork tests (EIP-7702 sweeper on anvil's dev
   `localStorage`-derived text becomes XSS on a wallet-connected page. A tiny `h(tag, attrs, ...children)` helper that
   only uses `textContent`, or the `no-unsanitized` ESLint plugin, would stop regressions. The CSP added in this PR
   already blocks injected scripts, so this is defence in depth.
-- **Self-host the fonts.** Google Fonts is the last third-party request. Self-hosting lets the CSP be `'self'` only and
-  removes a request that reveals the user's IP.
-- **Pin GitHub Actions by commit SHA** instead of `@v4` / `@v1` tags, and add Dependabot for `github-actions` and npm.
 - **Releases.** Tag releases and publish checksums, so users can confirm they run a reviewed version.
-- **Audit.** The README says the tool is unaudited. An external review of the `lib.mjs` builders and the fee path would
-  help before promoting it widely.
+- **Audit.** The README says the tool is unaudited. An external review of the `lib.mjs` builders would help before
+  promoting it widely.
 
 ## Tests
 
@@ -51,6 +50,4 @@ offline unit tests and CI, fixed the fork tests (EIP-7702 sweeper on anvil's dev
   failures (HTTP 429). Mark data as stale instead of showing old numbers that look fresh.
 - **Wallets.** Discovery already uses EIP-6963. Letting users pick any announced wallet, with MetaMask as the default,
   would help Rabby users and others.
-- **Accessibility.** Add `aria-live` to the quote and status boxes that update asynchronously, and make sure the
-  confirmation dialog traps focus and closes with Esc.
 - **Screenshots.** Add a screenshot or a short GIF to the README.

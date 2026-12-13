@@ -4,7 +4,7 @@
 // extracts readMigState / runMigStep / runUsdcSwap / openMigration / sendTx / loadMig / saveMig … from app.js and
 // evaluates them with a fake DOM + in-memory localStorage, against a fork where an anvil dev account is funded with
 // USDC + KNTQ from impersonated real token holders, mints its OWN KNTQ/USDC position with the page builders and lets
-// a second dev account trade through the pool so the position earns fees (step (a) then pays the 10% tool fee).
+// a second dev account trade through the pool so the position earns fees (step (a) then pays all of them out).
 // The user's HYPE is set to a small realistic amount (reserve + 0.3 HYPE). A "page reload" = a fresh evaluation of
 // app.js code that keeps only the localStorage map; every decision is re-read from the chain.
 // Scenarios (each from the same fork snapshot):
@@ -97,7 +97,7 @@ function staticChecks() {
   check('app.js migration code extracted and parses', (() => { try { build(MIG_SRC, { L, S: {}, pub: null }, ['readMigState', 'runMigStep']); return true; } catch (e) { log(e.message); return false; } })());
   check('app.js sendTx hands the tx hash to req.onHash BEFORE waiting for the receipt', /writeContract\([^\n]*\);\s*\/\/[^\n]*\n\s*try \{ req\.onHash\?\.\(hash\); \} catch \{\}[\s\S]*waitForTransactionReceipt/.test(SEND_SRC));
   check('readMigState: (b) swaps only USDC above what the wallet held before (a), capped by what (a) returned', /const fresh = usdcBefore === null \? usdc : usdc > usdcBefore \? usdc - usdcBefore : 0n;\s*usdcToSwap = usdcRec !== null && usdcRec < fresh \? usdcRec : fresh;/.test(MIG_SRC));
-  check('runMigStep step (a) builds the remove with the fees re-read right before signing (sets the 10% tool fee)', /const fresh = await L\.readPosition\(pub, m\.pos\.tokenId, state, 'USDC'\);[\s\S]{0,700}expected: \{ \.\.\.d\.expected, fees: fresh\.fees \}/.test(MIG_SRC));
+  check('runMigStep step (a) builds the remove with the fees re-read right before signing (shown in the preview)', /const fresh = await L\.readPosition\(pub, m\.pos\.tokenId, state, 'USDC'\);[\s\S]{0,700}expected: \{ \.\.\.d\.expected, fees: fresh\.fees \}/.test(MIG_SRC));
   check('runMigStep step (c) caps HYPE with migrationHypeForMint(ctx, recorded hypeReceived) and guards the mint', /migrationHypeForMint\(ctx, big\(rec\.hypeReceived\)\)/.test(MIG_SRC) && /guardNativeMint\(pub, fresh, S\.account\)/.test(MIG_SRC));
 }
 
@@ -225,30 +225,22 @@ async function fork(url) {
   check('A: chain says next = (a)', !m.aDone && !m.bDone && !m.cDone && m.pos.liquidity > 0n, `L ${m.pos?.liquidity}`);
   const usdcState = await L.readPoolState(pub);
   const pos0 = await L.readPosition(pub, TOKEN_ID, usdcState, 'USDC');
-  check('A: the position earned fees in both tokens (step (a) pays the 10% tool fee)', pos0.fees.amount0 > 0n && pos0.fees.amount1 > 0n, `${U(pos0.fees.amount0)} + ${K(pos0.fees.amount1)}`);
-  const fee0 = L.toolFeeSplit(pos0.fees);
-  const trBefore = [await bal(USDC, L.FEE_RECIPIENT), await bal(KNTQ, L.FEE_RECIPIENT)];
+  check('A: the position earned fees in both tokens (step (a) pays all of them to the user)', pos0.fees.amount0 > 0n && pos0.fees.amount1 > 0n, `${U(pos0.fees.amount0)} + ${K(pos0.fees.amount1)}`);
 
   // (a)
   let errs = await step(pg);
   check('A(a): no page error', errs.length === 0, errs.map((e) => e.m).join(' | '));
   const sa = pg.sent.at(-1); const da = decodeSent(sa);
   const MOD = [{ type: 'uint256' }, { type: 'uint256' }, { type: 'uint128' }, { type: 'uint128' }, { type: 'bytes' }];
-  const dec0A = decodeAbiParameters(MOD, da.params[0]); // fees-only DECREASE(0)
-  const decA = decodeAbiParameters(MOD, da.params[4]); // principal DECREASE(all)
-  const take1A = decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], da.params[3]);
+  const decA = decodeAbiParameters(MOD, da.params[0]); // DECREASE(all): principal + all fees
   const takeA = decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], da.params.at(-1));
-  const feeTakes = da.params.slice(1, 3).map((x) => decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint256' }], x));
-  check('A(a): tx = POSM modifyLiquidities [DECREASE(0), TAKE, TAKE, TAKE_PAIR, DECREASE(all), BURN, TAKE_PAIR], value 0', da.to === 'POSM' && da.acts.join() === '1,14,14,17,1,3,17' && sa.tx.value === 0n);
-  check('A(a): fees-only segment first: DECREASE(#id, 0, 0, 0) then TAKE_PAIR(USDC, KNTQ, user)', dec0A[0] === TOKEN_ID && dec0A[1] === 0n && dec0A[2] === 0n && dec0A[3] === 0n && getAddress(take1A[0]) === USDC && getAddress(take1A[1]) === KNTQ && getAddress(take1A[2]) === USER);
-  check('A(a): TAKE(USDC, FEE_RECIPIENT, 10% of fees0), TAKE(KNTQ, FEE_RECIPIENT, 10% of fees1), no amount 0', feeTakes.length === 2 && getAddress(feeTakes[0][0]) === USDC && getAddress(feeTakes[1][0]) === KNTQ && feeTakes.every((t) => getAddress(t[1]) === L.FEE_RECIPIENT && t[2] > 0n) && feeTakes[0][2] === fee0.fee0 && feeTakes[1][2] === fee0.fee1, `${U(feeTakes[0]?.[2] ?? 0n)} + ${K(feeTakes[1]?.[2] ?? 0n)}`);
-  check('A(a): fee recipient received exactly those amounts (10% of the fees, nothing of the principal)', (await bal(USDC, L.FEE_RECIPIENT)) - trBefore[0] === fee0.fee0 && (await bal(KNTQ, L.FEE_RECIPIENT)) - trBefore[1] === fee0.fee1);
+  check('A(a): tx = POSM modifyLiquidities [DECREASE(all), BURN, TAKE_PAIR], value 0', da.to === 'POSM' && da.acts.join() === '1,3,17' && sa.tx.value === 0n);
   check(`A(a): removes ALL liquidity of #${TOKEN_ID} with NON-ZERO minimums`, decA[0] === TOKEN_ID && decA[1] === pos0.liquidity && decA[2] > 0n && decA[3] > 0n, `min ${U(decA[2])} + ${K(decA[3])}`);
   check('A(a): TAKE_PAIR(USDC, KNTQ, user)', getAddress(takeA[0]) === USDC && getAddress(takeA[1]) === KNTQ && getAddress(takeA[2]) === USER);
   const gotU = (await bal(USDC)) - U0, gotK = (await bal(KNTQ)) - K0;
   let rec = pg.loadMig();
   check('A(a): page recorded usdcReceived / kntqReceived == wallet deltas, txA', rec.usdcReceived === gotU.toString() && rec.kntqReceived === gotK.toString() && !!rec.txA, `${U(gotU)} + ${K(gotK)}`);
-  check('A(a): user got 100% of the principal + 90% of the fees', gotU === L.getAmountsForLiquidity(usdcState, pos0.tickLower, pos0.tickUpper, pos0.liquidity, false).amount0 + fee0.user0 && gotK === L.getAmountsForLiquidity(usdcState, pos0.tickLower, pos0.tickUpper, pos0.liquidity, false).amount1 + fee0.user1);
+  check('A(a): user got 100% of the principal + 100% of the fees', gotU === L.getAmountsForLiquidity(usdcState, pos0.tickLower, pos0.tickUpper, pos0.liquidity, false).amount0 + pos0.fees.amount0 && gotK === L.getAmountsForLiquidity(usdcState, pos0.tickLower, pos0.tickUpper, pos0.liquidity, false).amount1 + pos0.fees.amount1);
   check('A(a): NFT burned; HYPE spent = gas only', (await ownerOf(TOKEN_ID)) === null && sa.hBefore - sa.hAfter === gasOf(sa.receipt));
 
   // reload

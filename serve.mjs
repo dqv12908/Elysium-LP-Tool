@@ -33,8 +33,7 @@ export function contentSecurityPolicy(html) {
   return [
     "default-src 'none'",
     `script-src 'self' ${hashes.join(' ')}`.trim(),
-    "style-src 'self' https://fonts.googleapis.com",
-    'font-src https://fonts.gstatic.com',
+    "style-src 'self'",
     "connect-src 'self' https://rpc.elysium.kinetiq.xyz",
     "img-src 'self' data:",
     "base-uri 'none'",

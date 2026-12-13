@@ -10,7 +10,7 @@ issue for anything that could put user funds at risk.
 
 Useful details:
 
-- what an attacker or a bug could make the tool do, such as sending tokens to the wrong address, overpaying the fee,
+- what an attacker or a bug could make the tool do, such as sending tokens to the wrong address or to a third party,
   approving too much, or signing a transaction other than the one in the preview;
 - the steps or the input to reproduce it, and the commit you tested;
 - whether it needs a malicious RPC, browser extension, or website, or happens on its own.
@@ -20,7 +20,7 @@ unless they ask not to be.
 
 ## In scope
 
-- `lib.mjs`: math, encoding, transaction builders, fee split
+- `lib.mjs`: math, encoding, transaction builders
 - `app.js` and `index.html`: what is shown versus what is signed, wallet handling
 - `serve.mjs`: the static server and the read-only RPC proxy
 - `vendor/viem.mjs`: if it differs from a clean `npm run build:vendor`

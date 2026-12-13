@@ -5,7 +5,7 @@
 // mints its OWN full-range KNTQ/USDC position with the page builders, a second dev account trades through the pool
 // so the position earns fees, and the user's HYPE is set to a small, realistic amount (reserve + 0.3 HYPE), so every
 // later tx's gas really comes out of it. No private keys anywhere.
-//   (a) Remove 100% + burn                 -> USDC + KNTQ principal + 90% of the fees to the user, 10% tool fee
+//   (a) Remove 100% + burn                 -> USDC + KNTQ principal + 100% of the fees to the user
 //   (b) USDC -> HYPE (UniversalRouter)     -> approvals (exact) + swap; native HYPE to the user
 //   (c) mint full range in KNTQ/HYPE 0.8%  -> HYPE = only what the swap brought (reserve rule), + all KNTQ;
 //                                              msg.value = amount0Max, SWEEP returns the unused HYPE
@@ -152,24 +152,17 @@ async function fork(url) {
   const fa = await L.readPosition(pub, TOKEN_ID, usdcState, 'USDC');
   const da = L.planDecrease(usdcState, fa, fa.liquidity, SLIP);
   const reqA = L.buildDecrease({ tokenId: TOKEN_ID, liquidity: fa.liquidity, amount0Min: da.amount0Min, amount1Min: da.amount1Min, recipient: USER, deadline: L.deadlineFromNow(600, await latestTs()), burn: true, expected: { ...da.expected, fees: fa.fees }, pool: 'USDC' });
-  const feeA = L.toolFeeSplit(fa.fees);
   {
     const [, prm] = decodeAbiParameters([{ type: 'bytes' }, { type: 'bytes[]' }], reqA.args[0]);
-    const takes = prm.slice(1, 3).map((x) => decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint256' }], x));
-    const pair1 = decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], prm[3]);
     const pair = decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], prm.at(-1));
-    const dec0 = decodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], prm[0]);
-    const decL = decodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], prm[4]);
-    check('(a) actions DECREASE(0), TAKE(USDC, FEE_RECIPIENT, 10% fees0), TAKE(KNTQ, FEE_RECIPIENT, 10% fees1), TAKE_PAIR(user), DECREASE(all), BURN, TAKE_PAIR(user); no value',
-      reqA.actions.join() === '1,14,14,17,1,3,17' && !reqA.tx && dec0[1] === 0n && decL[1] === fa.liquidity && takes.length === 2 && getAddress(takes[0][0]) === L.ADDR.USDC && getAddress(takes[0][1]) === L.FEE_RECIPIENT && takes[0][2] === feeA.fee0 &&
-      getAddress(takes[1][0]) === L.ADDR.KNTQ && getAddress(takes[1][1]) === L.FEE_RECIPIENT && takes[1][2] === feeA.fee1 && getAddress(pair1[2]) === USER && getAddress(pair[2]) === USER && feeA.fee0 > 0n);
+    const decL = decodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], prm[0]);
+    check('(a) actions DECREASE(all), BURN, TAKE_PAIR(user); no value; the position earned fees in both tokens',
+      reqA.actions.join() === '1,3,17' && !reqA.tx && decL[1] === fa.liquidity && getAddress(pair[2]) === USER && fa.fees.amount0 > 0n && fa.fees.amount1 > 0n);
   }
-  const trU0 = await bal(L.ADDR.USDC, L.FEE_RECIPIENT), trK0 = await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT);
   const hA = await hype();
   const rA = await sendTx(reqA);
   const gotU = (await bal(L.ADDR.USDC)) - U0, gotK = (await bal(L.ADDR.KNTQ)) - K0;
-  check('(a) received == expected principal + 90% of the fees, >= mins', gotU === da.expected.amount0 + feeA.user0 && gotK === da.expected.amount1 + feeA.user1 && gotU >= da.amount0Min && gotK >= da.amount1Min, `${U(gotU)} + ${K(gotK)}`);
-  check('(a) fee recipient received exactly 10% of the earned fees (tool fee), nothing of the principal', (await bal(L.ADDR.USDC, L.FEE_RECIPIENT)) - trU0 === feeA.fee0 && (await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT)) - trK0 === feeA.fee1, `${U(feeA.fee0)} + ${K(feeA.fee1)}`);
+  check('(a) received == expected principal + 100% of the fees, >= mins', gotU === da.expected.amount0 + fa.fees.amount0 && gotK === da.expected.amount1 + fa.fees.amount1 && gotU >= da.amount0Min && gotK >= da.amount1Min, `${U(gotU)} + ${K(gotK)}`);
   check(`(a) NFT #${TOKEN_ID} burned`, (await ownerOf(TOKEN_ID)) === null);
   check('(a) HYPE spent == gas only', hA - (await hype()) === gasOf(rA), H(gasOf(rA)));
 
@@ -315,20 +308,16 @@ async function fork(url) {
     const c = L.buildCollect({ tokenId: p.tokenId, recipient: USER, deadline: L.deadlineFromNow(600, await latestTs()), expectedFees: pos.fees, pool: 'HYPE' });
     const tp = decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], decodeAbiParameters([{ type: 'bytes' }, { type: 'bytes[]' }], c.args[0])[1].at(-1));
     check(`${p.preset}: collect TAKE_PAIR(0x0 native, KNTQ, user) last`, c.actions.at(-1) === L.ACTIONS.TAKE_PAIR && tp[0] === L.ZERO_ADDRESS && getAddress(tp[1]) === L.ADDR.KNTQ && getAddress(tp[2]) === USER);
-    const sc = L.toolFeeSplit(pos.fees);
-    let h = await hype(), k = await bal(L.ADDR.KNTQ), th = await hype(L.FEE_RECIPIENT), tk = await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT);
+    let h = await hype(), k = await bal(L.ADDR.KNTQ);
     let r = await sendTx(c);
-    check(`${p.preset}: collect: native HYPE arrives (balance delta + gas == 90% of fees0), KNTQ == 90% of fees1`, (await hype()) - h + gasOf(r) === sc.user0 && (await bal(L.ADDR.KNTQ)) - k === sc.user1);
-    check(`${p.preset}: collect: fee recipient got 10% of the fees (native HYPE + KNTQ)`, (await hype(L.FEE_RECIPIENT)) - th === sc.fee0 && (await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT)) - tk === sc.fee1);
+    check(`${p.preset}: collect: native HYPE arrives (balance delta + gas == 100% of fees0), KNTQ == 100% of fees1`, (await hype()) - h + gasOf(r) === pos.fees.amount0 && (await bal(L.ADDR.KNTQ)) - k === pos.fees.amount1);
     hs = await L.readPoolState(pub, undefined, L.LP_POOLS.HYPE.poolId);
     const fresh = await L.readPosition(pub, p.tokenId, hs, 'HYPE');
     const d = L.planDecrease(hs, fresh, fresh.liquidity, SLIP);
-    const sr = L.toolFeeSplit(fresh.fees);
-    h = await hype(); k = await bal(L.ADDR.KNTQ); th = await hype(L.FEE_RECIPIENT); tk = await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT);
+    h = await hype(); k = await bal(L.ADDR.KNTQ);
     r = await sendTx(L.buildDecrease({ tokenId: p.tokenId, liquidity: fresh.liquidity, amount0Min: d.amount0Min, amount1Min: d.amount1Min, recipient: USER, deadline: L.deadlineFromNow(600, await latestTs()), burn, expected: { ...d.expected, fees: fresh.fees }, pool: 'HYPE' }));
     const g0 = (await hype()) - h + gasOf(r), g1 = (await bal(L.ADDR.KNTQ)) - k;
-    check(`${p.preset}: remove 100%${burn ? ' + burn' : ''}: native HYPE + KNTQ == expected principal + 90% of fees, >= mins`, g0 === d.expected.amount0 + sr.user0 && g1 === d.expected.amount1 + sr.user1 && g0 >= d.amount0Min && g1 >= d.amount1Min, `${H(g0)} + ${K(g1)}`);
-    check(`${p.preset}: remove: fee recipient got exactly 10% of the fee part`, (await hype(L.FEE_RECIPIENT)) - th === sr.fee0 && (await bal(L.ADDR.KNTQ, L.FEE_RECIPIENT)) - tk === sr.fee1);
+    check(`${p.preset}: remove 100%${burn ? ' + burn' : ''}: native HYPE + KNTQ == expected principal + 100% of fees, >= mins`, g0 === d.expected.amount0 + fresh.fees.amount0 && g1 === d.expected.amount1 + fresh.fees.amount1 && g0 >= d.amount0Min && g1 >= d.amount1Min, `${H(g0)} + ${K(g1)}`);
     if (burn) check(`${p.preset}: NFT burned`, (await ownerOf(p.tokenId)) === null);
     else {
       check(`${p.preset}: liquidity 0, NFT still owned`, (await posL(p.tokenId)) === 0n && getAddress(await ownerOf(p.tokenId)) === USER);

@@ -132,7 +132,6 @@ async function run() {
   await fund(pub, test, L.ADDR.USDC, USER, 300_000000n);
   await fund(pub, test, L.ADDR.KNTQ, USER, 3000n * 10n ** 18n);
   const bal = async (t) => pub.readContract({ address: t, abi: L.ERC20_ABI, functionName: 'balanceOf', args: [USER] });
-  const treasury = async (t) => pub.readContract({ address: t, abi: L.ERC20_ABI, functionName: 'balanceOf', args: [L.FEE_RECIPIENT] });
   const start0 = await bal(L.ADDR.USDC);
   const start1 = await bal(L.ADDR.KNTQ);
   check('funded USDC/KNTQ', start0 >= 300_000000n && start1 >= 3000n * 10n ** 18n, `${L.fmtUsdc(start0)} USDC, ${L.fmtKntq(start1)} KNTQ`);
@@ -188,12 +187,9 @@ async function run() {
   for (const p of positions) {
     const pos = await L.readPosition(pub, p.tokenId, state);
     const b0 = await bal(L.ADDR.USDC), b1 = await bal(L.ADDR.KNTQ);
-    const t0 = await treasury(L.ADDR.USDC), t1 = await treasury(L.ADDR.KNTQ);
-    const s = L.toolFeeSplit(pos.fees);
     await send(L.buildCollect({ tokenId: p.tokenId, recipient: USER, deadline: L.deadlineFromNow(600, await nowSec()), expectedFees: pos.fees }));
     const g0 = (await bal(L.ADDR.USDC)) - b0, g1 = (await bal(L.ADDR.KNTQ)) - b1;
-    check(`${p.preset}: collected == computed uncollected fees − 10% tool fee`, g0 === s.user0 && g1 === s.user1, `${L.fmtUsdc(g0, 6)} USDC, ${L.fmtKntq(g1, 8)} KNTQ (computed fees ${pos.fees.amount0}/${pos.fees.amount1})`);
-    check(`${p.preset}: tool fee recipient got exactly 10% of the computed fees`, (await treasury(L.ADDR.USDC)) - t0 === s.fee0 && (await treasury(L.ADDR.KNTQ)) - t1 === s.fee1, `${s.fee0}/${s.fee1}`);
+    check(`${p.preset}: collected == 100% of the computed uncollected fees`, g0 === pos.fees.amount0 && g1 === pos.fees.amount1, `${L.fmtUsdc(g0, 6)} USDC, ${L.fmtKntq(g1, 8)} KNTQ (computed fees ${pos.fees.amount0}/${pos.fees.amount1})`);
     if (swapped) check(`${p.preset}: fees > 0 after swaps`, g0 > 0n && g1 > 0n);
     const again = await L.readPosition(pub, p.tokenId, await L.readPoolState(pub));
     check(`${p.preset}: uncollected fees == 0 after collect`, again.fees.amount0 === 0n && again.fees.amount1 === 0n);
@@ -207,10 +203,9 @@ async function run() {
     const d = L.planDecrease(state, pos, pos.liquidity, 100);
     const burn = p.preset === 'full';
     const b0 = await bal(L.ADDR.USDC), b1 = await bal(L.ADDR.KNTQ);
-    const s = L.toolFeeSplit(pos.fees);
     await send(L.buildDecrease({ tokenId: p.tokenId, liquidity: d.liquidity, amount0Min: d.amount0Min, amount1Min: d.amount1Min, recipient: USER, deadline: L.deadlineFromNow(600, await nowSec()), burn, expected: { ...d.expected, fees: pos.fees } }));
     const g0 = (await bal(L.ADDR.USDC)) - b0, g1 = (await bal(L.ADDR.KNTQ)) - b1;
-    check(`${p.preset}: withdrawn == lib expected (principal + 90% of fees)`, g0 === d.expected.amount0 + s.user0 && g1 === d.expected.amount1 + s.user1, `${L.fmtUsdc(g0)} USDC, ${L.fmtKntq(g1)} KNTQ`);
+    check(`${p.preset}: withdrawn == lib expected (principal + 100% of fees)`, g0 === d.expected.amount0 + pos.fees.amount0 && g1 === d.expected.amount1 + pos.fees.amount1, `${L.fmtUsdc(g0)} USDC, ${L.fmtKntq(g1)} KNTQ`);
     check(`${p.preset}: withdrawn >= slippage minimums`, g0 >= d.amount0Min && g1 >= d.amount1Min);
     if (burn) {
       const gone = await pub.readContract({ address: L.ADDR.POSITION_MANAGER, abi: L.POSM_ABI, functionName: 'ownerOf', args: [p.tokenId] }).then(() => false, () => true);

@@ -109,44 +109,27 @@ async function staticChecks() {
   } catch (e) {
     log('could not fetch Actions.sol, skipping source compare', e.message);
   }
-  // TAKE (tool fee): byte, param layout and the meaning of amount 0, from the canonical sources. Checked on main and on
-  // 545a5d2 (the v4-periphery commit the deployed UniversalRouter 2.1.2 pins).
+  // Payout semantics from the canonical sources: TAKE_PAIR pays the full credit of both currencies, DECREASE's slippage
+  // mins apply to the principal only, and BURN after DECREASE(all) moves nothing. Checked on main and on 545a5d2
+  // (the v4-periphery commit the deployed UniversalRouter 2.1.2 pins).
   for (const ref of ['main', '545a5d2']) {
     const base = `https://raw.githubusercontent.com/Uniswap/v4-periphery/${ref}/src`;
     let src;
     try {
       const get = async (p) => { const r = await fetch(`${base}/${p}`); if (!r.ok) throw new Error(`${p}: HTTP ${r.status}`); return r.text(); };
-      src = {
-        actions: await get('libraries/Actions.sol'),
-        posm: await get('PositionManager.sol'),
-        dec: await get('libraries/CalldataDecoder.sol'),
-        consts: await get('libraries/ActionConstants.sol'),
-        delta: await get('base/DeltaResolver.sol'),
-      };
+      src = { actions: await get('libraries/Actions.sol'), posm: await get('PositionManager.sol') };
     } catch (e) {
-      log(`could not fetch v4-periphery@${ref} sources, skipping TAKE source checks`, e.message);
+      log(`could not fetch v4-periphery@${ref} sources, skipping payout source checks`, e.message);
       continue;
     }
     const flat = (s) => s.replace(/\s+/g, ' ');
-    check(`[${ref}] Actions.sol: TAKE = 0x0e == lib ACTIONS.TAKE; TAKE_PAIR = 0x11`, /uint256 internal constant TAKE = 0x0e;/.test(src.actions) && /uint256 internal constant TAKE_PAIR = 0x11;/.test(src.actions) && L.ACTIONS.TAKE === 0x0e && L.ACTIONS.TAKE_PAIR === 0x11);
-    check(`[${ref}] PositionManager._handleAction: TAKE -> decodeCurrencyAddressAndUint256 -> _take(currency, _mapRecipient(recipient), _mapTakeAmount(amount, currency))`,
-      flat(src.posm).includes('action == Actions.TAKE) { (Currency currency, address recipient, uint256 amount) = params.decodeCurrencyAddressAndUint256(); _take(currency, _mapRecipient(recipient), _mapTakeAmount(amount, currency));'));
+    check(`[${ref}] Actions.sol: TAKE_PAIR = 0x11 == lib ACTIONS.TAKE_PAIR`, /uint256 internal constant TAKE_PAIR = 0x11;/.test(src.actions) && L.ACTIONS.TAKE_PAIR === 0x11);
     check(`[${ref}] PositionManager: TAKE_PAIR -> decodeCurrencyPairAndAddress -> _takePair = _take(c, to, _getFullCredit(c)) for both`,
       flat(src.posm).includes('action == Actions.TAKE_PAIR) { (Currency currency0, Currency currency1, address recipient) = params.decodeCurrencyPairAndAddress(); _takePair(currency0, currency1, _mapRecipient(recipient));') &&
       flat(src.posm).includes('_take(currency0, recipient, _getFullCredit(currency0)); _take(currency1, recipient, _getFullCredit(currency1));'));
-    const m = flat(src.dec).match(/equivalent to: abi\.decode\(params, \(Currency, address, uint256\)\) in calldata function decodeCurrencyAddressAndUint256\(bytes calldata params\) internal pure returns \(Currency currency, address _address, uint256 amount\) \{ assembly \("memory-safe"\) \{ if lt\(params\.length, 0x60\) \{[^}]*\} currency := calldataload\(params\.offset\) _address := calldataload\(add\(params\.offset, 0x20\)\) amount := calldataload\(add\(params\.offset, 0x40\)\)/);
-    const enc = L.encodeTake(L.ADDR.KNTQ, L.FEE_RECIPIENT, 123456789n);
-    const word = (i) => BigInt('0x' + enc.slice(2 + 64 * i, 66 + 64 * i));
-    check(`[${ref}] CalldataDecoder.decodeCurrencyAddressAndUint256 = (Currency @0x00, address @0x20, uint256 @0x40), min 0x60 bytes; lib encodeTake writes exactly those 3 words`,
-      !!m && enc.length === 2 + 3 * 64 && word(0) === BigInt(L.ADDR.KNTQ) && word(1) === BigInt(L.FEE_RECIPIENT) && word(2) === 123456789n);
-    check(`[${ref}] ActionConstants.OPEN_DELTA = 0 and DeltaResolver._mapTakeAmount(OPEN_DELTA) = _getFullCredit (TAKE amount 0 = the WHOLE credit)`,
-      /uint128 internal constant OPEN_DELTA = 0;/.test(src.consts) && flat(src.delta).includes('function _mapTakeAmount(uint256 amount, Currency currency) internal view returns (uint256) { if (amount == ActionConstants.OPEN_DELTA) { return _getFullCredit(currency);'));
-    check(`[${ref}] DeltaResolver._getFullCredit reverts DeltaNotPositive on a negative delta (a fee TAKE larger than the credited fees makes the guarding TAKE_PAIR revert the whole tx)`, flat(src.delta).includes('if (_amount < 0) revert DeltaNotPositive(currency);'));
-    check(`[${ref}] DeltaResolver._take returns early on amount 0 (a second TAKE_PAIR with nothing left is a no-op; it takes whatever credit re-accrued)`, /function _take\(Currency currency, address recipient, uint256 amount\) internal (virtual )?\{ if \(amount == 0\) return; poolManager\.take\(currency, recipient, amount\); \}/.test(flat(src.delta)));
-    check(`[${ref}] PositionManager._decrease: slippage mins checked on liquidityDelta - feesAccrued (the principal; 0 fees after a DECREASE(0))`, flat(src.posm).includes('(liquidityDelta - feesAccrued).validateMinOut(amount0Min, amount1Min);'));
+    check(`[${ref}] PositionManager._decrease: slippage mins checked on liquidityDelta - feesAccrued (the principal only)`, flat(src.posm).includes('(liquidityDelta - feesAccrued).validateMinOut(amount0Min, amount1Min);'));
     check(`[${ref}] PositionManager._burn: only calls the pool when liquidity > 0 (BURN after DECREASE(all) moves nothing)`, /uint256 liquidity = uint256\(_getLiquidity\(tokenId, poolKey, info\.tickLower\(\), info\.tickUpper\(\)\)\);[\s\S]{0,400}if \(liquidity > 0\) \{/.test(src.posm));
   }
-  check('lib encodeTake refuses amount 0 (never encodes OPEN_DELTA)', (() => { try { L.encodeTake(L.ADDR.USDC, L.FEE_RECIPIENT, 0n); return false; } catch { return true; } })());
   {
     let ok = true;
     for (const a of [0n, 1n, 9n, 10n, 11n, 99n, 12345n, 10n ** 18n]) for (const b of [0n, 5n, 10n, 10n ** 20n + 1n]) for (const pool of ['USDC', 'HYPE']) {
@@ -154,15 +137,12 @@ async function staticChecks() {
       for (const r of [L.buildCollect({ tokenId: 1n, recipient: L.ADDR.USDC, deadline: 1n, expectedFees: fees, pool }), L.buildDecrease({ tokenId: 1n, liquidity: 1n, amount0Min: 0n, amount1Min: 0n, recipient: L.ADDR.USDC, deadline: 1n, burn: true, expected: { amount0: 0n, amount1: 0n, fees }, pool })]) {
         const [acts, ps] = decodeAbiParameters([{ type: 'bytes' }, { type: 'bytes[]' }], r.args[0]);
         const as = [...Buffer.from(acts.slice(2), 'hex')];
-        as.forEach((x, i) => {
-          if (x !== 0x0e) return;
-          const [, rcp, amt] = decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint256' }], ps[i]);
-          if (amt === 0n || getAddress(rcp) !== L.FEE_RECIPIENT) ok = false;
-        });
-        if (as.at(-1) !== 0x11) ok = false;
+        if (as.includes(0x0e) || as.filter((x) => x === 0x11).length !== 1 || as.at(-1) !== 0x11) ok = false;
+        const [, , rcp] = decodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], ps.at(-1));
+        if (getAddress(rcp) !== L.ADDR.USDC) ok = false;
       }
     }
-    check('builders never encode a TAKE with amount 0; every TAKE goes to FEE_RECIPIENT; TAKE_PAIR is last', ok);
+    check('payout builders never encode a TAKE; exactly one TAKE_PAIR, last, to the recipient, whatever the fee figures', ok);
   }
   // Permit2 selectors (AllowanceTransfer: approve(address,address,uint160,uint48), allowance(address,address,address))
   const sel = (n) => toFunctionSelector(L.PERMIT2_ABI.find((x) => x.name === n));
@@ -388,29 +368,20 @@ async function run() {
   const bbBurn = await h('decBurn', [bb.params[0]]);
   const bbTake = await h('decPairAddr', [bb.params[1]]);
   check('buildBurnEmpty: actions [0x03,0x11], BURN(id,0,0) + TAKE_PAIR(user)', JSON.stringify(bb.actions) === '[3,17]' && bbBurn[0] === 9n && bbBurn[1] === 0n && bbBurn[2] === 0n && bbTake[0] === L.POOL_KEY.currency0 && bbTake[1] === L.POOL_KEY.currency1 && getAddress(bbTake[2]) === owner);
-  // tool fee: TAKE params are 3 words (Currency, address, uint256). The canonical decodeCurrencyPairAndAddress reads the
-  // same 3 word offsets (0x00, 0x20, 0x40), so it decodes a TAKE as (currency, recipient, amount) for amount < 2^160.
+  // fee figures only change the preview: collect / decrease with fees decode to the same shapes as without
   {
     const fees = { amount0: 1234567n, amount1: 98765432109876543n };
-    const s = L.toolFeeSplit(fees);
     const fc = await decodeBuilt(L.buildCollect({ tokenId: 7n, recipient: owner, deadline: 1n, expectedFees: fees }));
-    const [t0, t1, tp] = [await h('decPairAddr', [fc.params[1]]), await h('decPairAddr', [fc.params[2]]), await h('decPairAddr', [fc.params[3]])];
-    check('buildCollect(fees): decodeActionsRouterParams -> [0x01,0x0e,0x0e,0x11]; TAKE(USDC, FEE_RECIPIENT, 10%), TAKE(KNTQ, FEE_RECIPIENT, 10%), TAKE_PAIR(user)',
-      JSON.stringify(fc.actions) === '[1,14,14,17]' && t0[0] === L.ADDR.USDC && getAddress(t0[1]) === L.FEE_RECIPIENT && BigInt(t0[2]) === s.fee0 && s.fee0 === 123456n &&
-      t1[0] === L.ADDR.KNTQ && getAddress(t1[1]) === L.FEE_RECIPIENT && BigInt(t1[2]) === s.fee1 && getAddress(tp[2]) === owner);
+    const fcTp = await h('decPairAddr', [fc.params[1]]);
+    check('buildCollect(fees): decodeActionsRouterParams -> [0x01,0x11]; TAKE_PAIR(USDC, KNTQ, user): 100% of the fees to the user',
+      JSON.stringify(fc.actions) === '[1,17]' && fcTp[0] === L.ADDR.USDC && fcTp[1] === L.ADDR.KNTQ && getAddress(fcTp[2]) === owner);
     const fd = await decodeBuilt(L.buildDecrease({ tokenId: 8n, liquidity: 100n, amount0Min: 1n, amount1Min: 2n, recipient: owner, deadline: 1n, burn: true, expected: { amount0: 5n, amount1: 6n, fees: { amount0: 0n, amount1: 777n } }, pool: 'HYPE' }));
-    const fd0 = await h('decModify', [fd.params[0]]);
-    const fdT = await h('decPairAddr', [fd.params[1]]);
-    const fdP1 = await h('decPairAddr', [fd.params[2]]);
-    const fdL = await h('decModify', [fd.params[3]]);
-    const fdB = await h('decBurn', [fd.params[4]]);
-    const fdP = await h('decPairAddr', [fd.params[5]]);
-    check('HYPE buildDecrease(burn, fees only in KNTQ): [0x01,0x0e,0x11,0x01,0x03,0x11] = DECREASE(id,0,0,0), TAKE(KNTQ, FEE_RECIPIENT, 77), TAKE_PAIR(0x0,KNTQ,user), DECREASE(id,100,1,2), BURN(id), TAKE_PAIR(0x0,KNTQ,user)',
-      JSON.stringify(fd.actions) === '[1,14,17,1,3,17]' && fd0[0] === 8n && fd0[1] === 0n && fd0[2] === 0n && fd0[3] === 0n &&
-      fdT[0] === L.ADDR.KNTQ && getAddress(fdT[1]) === L.FEE_RECIPIENT && BigInt(fdT[2]) === 77n && fdP1[0] === L.ZERO_ADDRESS && getAddress(fdP1[2]) === owner &&
-      fdL[0] === 8n && fdL[1] === 100n && fdL[2] === 1n && fdL[3] === 2n && fdB[0] === 8n && fdP[0] === L.ZERO_ADDRESS && getAddress(fdP[2]) === owner);
-    const fz = await decodeBuilt(L.buildDecrease({ tokenId: 8n, liquidity: 100n, amount0Min: 1n, amount1Min: 2n, recipient: owner, deadline: 1n, burn: true, expected: { amount0: 5n, amount1: 6n, fees: { amount0: 9n, amount1: 0n } } }));
-    check('buildDecrease with no fee share (fees < 10 wei): old shape [0x01,0x03,0x11], no DECREASE(0) segment', JSON.stringify(fz.actions) === '[1,3,17]' && (await h('decModify', [fz.params[0]]))[1] === 100n);
+    const fdL = await h('decModify', [fd.params[0]]);
+    const fdB = await h('decBurn', [fd.params[1]]);
+    const fdP = await h('decPairAddr', [fd.params[2]]);
+    check('HYPE buildDecrease(burn, fees): [0x01,0x03,0x11] = DECREASE(id,100,1,2), BURN(id), TAKE_PAIR(0x0,KNTQ,user)',
+      JSON.stringify(fd.actions) === '[1,3,17]' && fdL[0] === 8n && fdL[1] === 100n && fdL[2] === 1n && fdL[3] === 2n && fdB[0] === 8n &&
+      fdP[0] === L.ZERO_ADDRESS && fdP[1] === L.ADDR.KNTQ && getAddress(fdP[2]) === owner);
   }
 
   console.log('-- multi-pool: KNTQ/HYPE 0.8% (native) builders vs CalldataDecoder --');

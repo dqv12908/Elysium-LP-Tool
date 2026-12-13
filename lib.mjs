@@ -71,30 +71,9 @@ export const POOL_KEY = Object.freeze({
 export const TARGET_POOL_ID = '0xd5ed6cd3a66b0631b92a54e1e3abde3c1bcd2d34f7786a30651c7b1634dd1f43';
 
 // ---------------------------------------------------------------------------
-// Tool fee (disclosed on the page): 10% of the LP fees a position has EARNED, taken only when those fees are paid
-// out (Collect fees / Remove liquidity / Move position step (a)). Never the deposited principal, never swaps,
-// never mints. The fee amounts come from the exact on-chain fee computation (readPosition().fees, re-read right
-// before signing) and are encoded as fixed TAKE amounts, so the tool never takes more than 10% of the fees it
-// computed; fees that accrue between reading and inclusion go 100% to the user (TAKE_PAIR takes the rest).
-// The fee TAKEs always follow a DECREASE_LIQUIDITY(0) that credits ONLY fees and precede a TAKE_PAIR, which reverts
-// if the fee share exceeded the fees actually credited: the fee can never be paid out of the principal.
+// No tool fee. Every payout (Collect fees / Remove liquidity / Move position step (a)) sends 100% of the earned
+// LP fees and 100% of the principal to the position owner in a single TAKE_PAIR. Nothing goes to any third party.
 // ---------------------------------------------------------------------------
-/** Tool fee in basis points of the earned LP fees (1000 = 10%). */
-export const TOOL_FEE_BPS = 1000n;
-/** Where the tool fee goes (an externally owned account on Elysium). */
-export const FEE_RECIPIENT = getAddress('0xd977de5063b91AbEAe53Bc19B56c08b0904b09c3');
-/**
- * Split earned fees { amount0, amount1 } into the tool's share and the user's share.
- * fee_i = floor(fees_i * TOOL_FEE_BPS / 10000), user_i = fees_i - fee_i.
- */
-export function toolFeeSplit(fees) {
-  const a0 = BigInt(fees?.amount0 ?? 0n);
-  const a1 = BigInt(fees?.amount1 ?? 0n);
-  if (a0 < 0n || a1 < 0n) throw new Error('fees must be >= 0');
-  const fee0 = (a0 * TOOL_FEE_BPS) / 10000n;
-  const fee1 = (a1 * TOOL_FEE_BPS) / 10000n;
-  return { fee0, fee1, user0: a0 - fee0, user1: a1 - fee1 };
-}
 
 // ---------------------------------------------------------------------------
 // Actions (v4-periphery src/libraries/Actions.sol)
@@ -107,9 +86,8 @@ export const ACTIONS = Object.freeze({
   SWAP_EXACT_IN_SINGLE: 0x06,
   SETTLE_ALL: 0x0c,
   SETTLE_PAIR: 0x0d,
-  // TAKE: params (Currency currency, address recipient, uint256 amount) -> CalldataDecoder.decodeCurrencyAddressAndUint256,
-  // PositionManager: _take(currency, _mapRecipient(recipient), _mapTakeAmount(amount, currency)).
-  // amount == ActionConstants.OPEN_DELTA (= 0) means "take the WHOLE open credit": this lib never encodes amount 0.
+  // TAKE: params (Currency currency, address recipient, uint256 amount). Not used by any builder here: every payout
+  // is a single TAKE_PAIR to the owner. Kept so ACTION_NAMES can label it if it ever shows up in decoded calldata.
   TAKE: 0x0e,
   TAKE_ALL: 0x0f,
   TAKE_PAIR: 0x11,
@@ -622,14 +600,6 @@ export function encodeSettlePair(c0 = POOL_KEY.currency0, c1 = POOL_KEY.currency
 export function encodeTakePair(recipient, c0 = POOL_KEY.currency0, c1 = POOL_KEY.currency1) {
   return encodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], [c0, c1, recipient]);
 }
-/**
- * TAKE: (Currency currency, address recipient, uint256 amount). Refuses amount 0: in v4-periphery amount 0 is
- * ActionConstants.OPEN_DELTA = "take the whole open credit", which would hand over everything owed.
- */
-export function encodeTake(currency, recipient, amount) {
-  if (typeof amount !== 'bigint' || amount <= 0n) throw new Error('TAKE amount must be > 0 (0 = OPEN_DELTA = the whole credit)');
-  return encodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint256' }], [currency, recipient, amount]);
-}
 /** PositionManager SWEEP: (Currency currency, address to). currency 0x0 = native HYPE. */
 export function encodePosmSweep(currency, to) {
   return encodeAbiParameters([{ type: 'address' }, { type: 'address' }], [currency, to]);
@@ -767,54 +737,21 @@ export function buildMint({ plan, owner, deadline }) {
   return req;
 }
 
-const shortAddr = (a) => `${a.slice(0, 6)}…${a.slice(-4)}`;
-/** Tool fee for earned `fees` ({ amount0, amount1 } from readPosition): { ...toolFeeSplit(fees), recipient, known }.
- *  known = false when no fee figures were given: then no fee is taken. */
-function toolFeeOf(fees) {
-  return { ...toolFeeSplit(fees), recipient: FEE_RECIPIENT, known: !!fees };
-}
-/** true when at least one currency has a fee share > 0 (only then is any TAKE encoded). */
-const hasFeeTake = (tf) => tf.fee0 > 0n || tf.fee1 > 0n;
 /**
- * Appends one TAKE(currency, FEE_RECIPIENT, fee_i) per currency whose fee share is > 0 (never a TAKE with amount 0:
- * amount 0 is ActionConstants.OPEN_DELTA = the whole credit). Must sit right after a DECREASE_LIQUIDITY that credits
- * ONLY fees (liquidity 0) and right before a TAKE_PAIR(user): see buildCollect / buildDecrease.
- */
-function pushFeeTakes(actions, params, P, tf) {
-  if (tf.fee0 > 0n) {
-    actions.push(ACTIONS.TAKE);
-    params.push(encodeTake(P.key.currency0, FEE_RECIPIENT, tf.fee0));
-  }
-  if (tf.fee1 > 0n) {
-    actions.push(ACTIONS.TAKE);
-    params.push(encodeTake(P.key.currency1, FEE_RECIPIENT, tf.fee1));
-  }
-}
-/** Preview lines that disclose the tool fee for a payout of earned fees. */
-function toolFeeLines(tf, P) {
-  if (!tf.known) return ['Tool fee: none (no fee figures given, nothing is taken)'];
-  return [
-    `Tool fee (${Number(TOOL_FEE_BPS) / 100}% of earned fees): ${fmt0(tf.fee0, P.id)} + ${fmt1(tf.fee1)} → ${shortAddr(FEE_RECIPIENT)}${tf.fee0 === 0n && tf.fee1 === 0n ? ' (nothing: no fees earned)' : ''}`,
-    `tool fee recipient: ${FEE_RECIPIENT} (your deposit is never charged)`,
-  ];
-}
-
-/**
- * Collect fees = DECREASE_LIQUIDITY(liquidity 0, mins 0) [+ TAKE(currency, FEE_RECIPIENT, 10% of fees) per currency
- * with a fee > 0] + TAKE_PAIR(recipient). Native HYPE fees arrive as HYPE (both for the user and the fee recipient).
- * expectedFees = readPosition().fees, read right before signing; it sets the tool fee. Without it no fee is taken.
+ * Collect fees = DECREASE_LIQUIDITY(liquidity 0, mins 0) + TAKE_PAIR(recipient).
+ * DECREASE_LIQUIDITY(0) credits only the fees the position has earned (no principal moves); TAKE_PAIR pays 100% of
+ * them to `recipient`. In the HYPE pool the HYPE side arrives as native HYPE.
+ * expectedFees = readPosition().fees, read right before signing. It is shown in the preview only: the calldata does
+ * not depend on it, and fees that accrue before inclusion are paid out too.
  */
 export function buildCollect({ tokenId, recipient, deadline, expectedFees, pool = 'USDC' }) {
   const P = lpPool(pool);
   assertLpPool(P.id);
-  const actions = [ACTIONS.DECREASE_LIQUIDITY];
-  const params = [encodeModifyLiquidityParams({ tokenId, liquidity: 0n, amount0: 0n, amount1: 0n })];
-  // credit after DECREASE(0) = the fees actually accrued. If they are below the encoded fee share, the TAKEs leave a
-  // negative delta and TAKE_PAIR reverts (DeltaNotPositive): the fee can only ever come out of earned fees.
-  const tf = toolFeeOf(expectedFees);
-  pushFeeTakes(actions, params, P, tf);
-  actions.push(ACTIONS.TAKE_PAIR);
-  params.push(encodeTakePair(recipient, P.key.currency0, P.key.currency1));
+  const actions = [ACTIONS.DECREASE_LIQUIDITY, ACTIONS.TAKE_PAIR];
+  const params = [
+    encodeModifyLiquidityParams({ tokenId, liquidity: 0n, amount0: 0n, amount1: 0n }),
+    encodeTakePair(recipient, P.key.currency0, P.key.currency1),
+  ];
   return {
     kind: 'collect',
     pool: P.id,
@@ -823,58 +760,37 @@ export function buildCollect({ tokenId, recipient, deadline, expectedFees, pool 
     functionName: 'modifyLiquidities',
     args: [encodeUnlockData(actions, params), deadline],
     actions,
-    toolFee: tf,
     preview: {
       title: `Collect fees from position #${tokenId}`,
       contract: `Uniswap v4 PositionManager ${ADDR.POSITION_MANAGER}`,
-      fn: `modifyLiquidities — actions: ${actions.map((a) => (a === ACTIONS.DECREASE_LIQUIDITY ? 'DECREASE_LIQUIDITY(liquidity=0)' : ACTION_NAMES[a])).join(', ')}`,
+      fn: 'modifyLiquidities — actions: DECREASE_LIQUIDITY(liquidity=0), TAKE_PAIR',
       lines: [
         `pool: ${P.label}`,
         `tokenId: ${tokenId}`,
-        expectedFees ? `earned fees: ${fmt0(expectedFees.amount0, P.id)} + ${fmt1(expectedFees.amount1)}` : 'earned fees: (unknown)',
-        ...toolFeeLines(tf, P),
-        tf.known ? `You receive: ${fmt0(tf.user0, P.id)} + ${fmt1(tf.user1)} (90% of the earned fees, plus any fees earned before inclusion)` : null,
+        expectedFees
+          ? `You receive: ${fmt0(expectedFees.amount0, P.id)} + ${fmt1(expectedFees.amount1)} (all earned fees, plus any earned before inclusion)`
+          : 'You receive: all earned fees',
+        'no fee is charged: 100% of the fees go to you',
         `recipient: ${recipient}${P.native0 ? ' (HYPE arrives as native HYPE)' : ''}`,
         `deadline: ${new Date(Number(deadline) * 1000).toISOString()}`,
-      ].filter(Boolean),
+      ],
     },
   };
 }
 
 /**
- * Remove liquidity. The tool fee (10% of fees = expected.fees, readPosition().fees read right before signing) is
- * settled in a FEES-ONLY segment first, so it can never be paid out of the principal:
- *   fee share > 0:  DECREASE_LIQUIDITY(tokenId, 0, 0, 0)        credits only the accrued fees
- *                   TAKE(currency, FEE_RECIPIENT, fee_i)         per currency with a fee share > 0
- *                   TAKE_PAIR(c0, c1, user)                      90% of the fees (+ any fees accrued since the read);
- *                                                                reverts DeltaNotPositive (whole tx) if the fees
- *                                                                actually credited are below the encoded fee share,
- *                                                                e.g. collected by another tx after the read
- *                   DECREASE_LIQUIDITY(tokenId, L, min0, min1)   credits only the principal (fees already paid)
- *                   [BURN_POSITION(tokenId)]                     liquidity is 0 if L was all: no pool call
- *                   TAKE_PAIR(c0, c1, user)                      100% of the principal
- *   no fee share (zero fees, all shares < 1 wei after flooring, or no fee figures): the old shape
- *                   DECREASE_LIQUIDITY(L, mins) [+ BURN_POSITION] + TAKE_PAIR(user)
- * Verified against v4-periphery PositionManager / DeltaResolver: _takePair takes _getFullCredit per currency at that
- * point (a second TAKE_PAIR takes the credit re-accrued by the second decrease; _take of 0 is a no-op); _decrease
- * applies the slippage mins to liquidityDelta - feesAccrued (= the principal); _burn only calls the pool when the
- * position still has liquidity. In the HYPE pool, TAKE(0x0, …) / TAKE_PAIR(0x0, KNTQ, …) send native HYPE.
+ * Remove liquidity = DECREASE_LIQUIDITY(tokenId, L, min0, min1) [+ BURN_POSITION(tokenId)] + TAKE_PAIR(recipient).
+ * The decrease credits the principal for L plus all of the position's uncollected fees (v4 settles fees on every
+ * liquidity change); TAKE_PAIR pays 100% of both to `recipient`. v4-periphery's _decrease applies the slippage mins to
+ * liquidityDelta - feesAccrued, i.e. to the principal only. BURN_POSITION only calls the pool if liquidity is left
+ * (none when L was all of it). In the HYPE pool, TAKE_PAIR(0x0, KNTQ, …) sends native HYPE.
+ * expected = planDecrease().expected, optionally with .fees from readPosition: shown in the preview only.
  */
 export function buildDecrease({ tokenId, liquidity, amount0Min, amount1Min, recipient, deadline, burn = false, expected, fees = expected?.fees, pool = 'USDC' }) {
   const P = lpPool(pool);
   assertLpPool(P.id);
-  const tf = toolFeeOf(fees);
-  const actions = [];
-  const params = [];
-  if (hasFeeTake(tf)) {
-    actions.push(ACTIONS.DECREASE_LIQUIDITY);
-    params.push(encodeModifyLiquidityParams({ tokenId, liquidity: 0n, amount0: 0n, amount1: 0n }));
-    pushFeeTakes(actions, params, P, tf);
-    actions.push(ACTIONS.TAKE_PAIR);
-    params.push(encodeTakePair(recipient, P.key.currency0, P.key.currency1));
-  }
-  actions.push(ACTIONS.DECREASE_LIQUIDITY);
-  params.push(encodeModifyLiquidityParams({ tokenId, liquidity, amount0: amount0Min, amount1: amount1Min }));
+  const actions = [ACTIONS.DECREASE_LIQUIDITY];
+  const params = [encodeModifyLiquidityParams({ tokenId, liquidity, amount0: amount0Min, amount1: amount1Min })];
   if (burn) {
     actions.push(ACTIONS.BURN_POSITION);
     params.push(encodeBurnParams({ tokenId }));
@@ -889,24 +805,19 @@ export function buildDecrease({ tokenId, liquidity, amount0Min, amount1Min, reci
     functionName: 'modifyLiquidities',
     args: [encodeUnlockData(actions, params), deadline],
     actions,
-    toolFee: tf,
     preview: {
       title: `Remove liquidity from position #${tokenId}${burn ? ' and burn the NFT' : ''}`,
       contract: `Uniswap v4 PositionManager ${ADDR.POSITION_MANAGER}`,
-      fn: `modifyLiquidities — actions: ${actions.map((a, i) => (a === ACTIONS.DECREASE_LIQUIDITY && i === 0 && hasFeeTake(tf) ? 'DECREASE_LIQUIDITY(liquidity=0: fees only)' : ACTION_NAMES[a])).join(', ')}`,
+      fn: `modifyLiquidities — actions: ${actions.map((a) => ACTION_NAMES[a]).join(', ')}`,
       lines: [
-        P.id !== 'USDC' ? `pool: ${P.label}` : null,
+        `pool: ${P.label}`,
         `tokenId: ${tokenId}`,
         `liquidity removed: ${liquidity}`,
-        expected ? `expected out (principal, never charged): ${fmt0(expected.amount0, P.id)} + ${fmt1(expected.amount1)}` : null,
-        fees ? `plus uncollected earned fees: ${fmt0(fees.amount0, P.id)} + ${fmt1(fees.amount1)}` : null,
-        ...toolFeeLines(tf, P),
-        expected && tf.known
-          ? `You receive: ${fmt0(expected.amount0 + tf.user0, P.id)} + ${fmt1(expected.amount1 + tf.user1)} (100% of the principal + 90% of the fees)`
-          : tf.known ? `You receive: the principal + ${fmt0(tf.user0, P.id)} + ${fmt1(tf.user1)} (90% of the fees)` : null,
+        expected ? `expected principal out: ${fmt0(expected.amount0, P.id)} + ${fmt1(expected.amount1)}` : null,
+        fees ? `plus uncollected fees: ${fmt0(fees.amount0, P.id)} + ${fmt1(fees.amount1)}` : null,
+        expected && fees ? `You receive: ${fmt0(expected.amount0 + fees.amount0, P.id)} + ${fmt1(expected.amount1 + fees.amount1)} (all of the principal + all of the fees)` : null,
         `minimum out (slippage floor on the principal): ${fmt0(amount0Min, P.id)} + ${fmt1(amount1Min)}`,
         `recipient: ${recipient}`,
-        hasFeeTake(tf) ? 'fees are paid out first (the tool fee comes only from them; the whole tx reverts if they were already collected), then the principal' : null,
         burn ? 'BURN_POSITION: the position NFT is destroyed' : null,
         `deadline: ${new Date(Number(deadline) * 1000).toISOString()}`,
       ].filter(Boolean),
@@ -920,8 +831,6 @@ export function buildDecrease({ tokenId, liquidity, amount0Min, amount1Min, reci
  * CannotUpdateEmptyPosition when both the position liquidity and the delta are 0.
  * With liquidity 0, BURN_POSITION does not touch the pool, and fees were already paid out when the
  * liquidity was removed; TAKE_PAIR sweeps any credit (normally 0) to the recipient.
- * Tool fee: none. No fees can be paid out here (a position with liquidity 0 earns nothing, and its fees were
- * already credited, and charged, by the decrease that emptied it), so no TAKE is encoded.
  */
 export function buildBurnEmpty({ tokenId, recipient, deadline, pool = 'USDC' }) {
   const P = lpPool(pool);
@@ -942,7 +851,6 @@ export function buildBurnEmpty({ tokenId, recipient, deadline, pool = 'USDC' }) 
       lines: [
         `tokenId: ${tokenId}`,
         'position liquidity is 0: no tokens move, the NFT is destroyed',
-        'Tool fee: none (no fees are paid out)',
         `recipient (for any leftover credit, normally 0): ${recipient}`,
         `deadline: ${new Date(Number(deadline) * 1000).toISOString()}`,
       ],
@@ -1820,7 +1728,7 @@ export function migrationHypeForMint(ctx, hypeFromSwap = null) {
 /**
  * Read-only estimate of the whole migration from the CURRENT chain state (shown before and between steps):
  * what (a) returns, what (b) yields (exact revert-trick quote), the (c) mint plan with leftovers, values before
- * and after, and the cost (swap fee + price impact + gas + the tool fee on step (a)'s earned fees). KNTQ is priced in the TARGET pool for both the before
+ * and after, and the cost (swap fee + price impact + gas). KNTQ is priced in the TARGET pool for both the before
  * and after values, so the cost is the real economic cost; the price gap between the two pools is reported apart.
  *   pos: readPosition() result of the USDC position (or null once removed), usdcToSwap / kntqAvail override the
  *   amounts once (a) is done. range: { preset, custom } for the HYPE pool.
@@ -1830,14 +1738,13 @@ export async function estimateMigration(client, { account, pos, usdcToSwap, kntq
   const [usdcState, hypeState] = [await readPoolState(client, undefined, TARGET_POOL_ID), ctx.pools.KNTQ];
   const fees = ctx.fees.maxFeePerGas;
   let removeOut = null;
-  let toolFee = null;
   let usdcIn = usdcToSwap ?? 0n;
   let kntq = kntqAvail ?? 0n;
   if (pos && pos.liquidity > 0n) {
     const d = planDecrease(usdcState, pos, pos.liquidity, slippageBps);
-    // step (a) pays out the principal + 90% of the earned fees; the tool fee (10% of the fees) goes to FEE_RECIPIENT
-    toolFee = toolFeeSplit(pos.fees);
-    removeOut = { amount0: d.expected.amount0 + toolFee.user0, amount1: d.expected.amount1 + toolFee.user1, min0: d.amount0Min, min1: d.amount1Min };
+    // step (a) pays out all of the principal + all of the earned fees
+    const f = pos.fees ?? { amount0: 0n, amount1: 0n };
+    removeOut = { amount0: d.expected.amount0 + f.amount0, amount1: d.expected.amount1 + f.amount1, min0: d.amount0Min, min1: d.amount1Min };
     usdcIn = (usdcToSwap ?? 0n) + removeOut.amount0;
     kntq = (kntqAvail ?? 0n) + removeOut.amount1;
   }
@@ -1864,10 +1771,8 @@ export async function estimateMigration(client, { account, pos, usdcToSwap, kntq
   const uUsd = (x) => Number(formatUnits(x, 6));
   // Before: what is being moved (USDC + KNTQ, or after step b: the swap's HYPE + KNTQ).
   const movedHype = usdcIn > 0n ? 0n : hypeAvail;
-  // The tool fee of step (a) is part of the value moved (it is 10% of fees the position earned) and part of the cost.
-  const toolFeeUsd = toolFee ? uUsd(toolFee.fee0) + kUsd(toolFee.fee1, kUsdTarget) : 0;
-  const before = uUsd(usdcIn) + hUsd(movedHype) + kUsd(kntq, kUsdTarget) + toolFeeUsd;
-  const beforeAtSource = uUsd(usdcIn) + hUsd(movedHype) + kUsd(kntq, kUsdSource) + (toolFee ? uUsd(toolFee.fee0) + kUsd(toolFee.fee1, kUsdSource) : 0);
+  const before = uUsd(usdcIn) + hUsd(movedHype) + kUsd(kntq, kUsdTarget);
+  const beforeAtSource = uUsd(usdcIn) + hUsd(movedHype) + kUsd(kntq, kUsdSource);
   const positionUsd = hUsd(plan.amount0) + kUsd(plan.amount1, kUsdTarget);
   const leftoverUsd = hUsd(plan.leftover0) + kUsd(plan.leftover1, kUsdTarget);
   // HYPE from the swap that cannot go in (it tops the wallet back up to the reserve and pays the gas) stays yours
@@ -1876,7 +1781,7 @@ export async function estimateMigration(client, { account, pos, usdcToSwap, kntq
   const gasUsd = hUsd(gasHype);
   const after = positionUsd + leftoverUsd + hUsd(extraHype) - gasUsd;
   return {
-    ctx, usdcState, hypeState, range, removeOut, toolFee, toolFeeUsd, usdcIn, kntq, quote, midOut, hypeAvail, plan, extraHype,
+    ctx, usdcState, hypeState, range, removeOut, usdcIn, kntq, quote, midOut, hypeAvail, plan, extraHype,
     hypeUsd, kntqUsdTarget: kUsdTarget, kntqUsdSource: kUsdSource, priceGapPct: (kUsdTarget / kUsdSource - 1) * 100,
     swapFeeImpactPct: usdcIn > 0n ? (1 - Number((quote * 10n ** 12n) / (midOut || 1n)) / 1e12) * 100 : 0,
     before, beforeAtSource, positionUsd, leftoverUsd, after, swapCostUsd, gasHype, gasUsd,

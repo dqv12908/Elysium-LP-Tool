@@ -232,8 +232,7 @@ async function run() {
   const b0 = await bal(L.ADDR.USDC), b1 = await bal(L.ADDR.KNTQ);
   await sendPage(L.buildDecrease({ tokenId, liquidity: d.liquidity, amount0Min: d.amount0Min, amount1Min: d.amount1Min, recipient: USER, deadline: L.deadlineFromNow(600, await nowSec()), burn: true, expected: { ...d.expected, fees: pos.fees } }));
   const g0 = (await bal(L.ADDR.USDC)) - b0, g1 = (await bal(L.ADDR.KNTQ)) - b1;
-  const tf = L.toolFeeSplit(pos.fees);
-  check('remove 100% + burn: withdrawn == expected principal + 90% of fees (10% tool fee)', g0 === d.expected.amount0 + tf.user0 && g1 === d.expected.amount1 + tf.user1, `${L.fmtUsdc(g0, 6)} USDC + ${L.fmtKntq(g1, 6)} KNTQ`);
+  check('remove 100% + burn: withdrawn == expected principal + 100% of fees', g0 === d.expected.amount0 + pos.fees.amount0 && g1 === d.expected.amount1 + pos.fees.amount1, `${L.fmtUsdc(g0, 6)} USDC + ${L.fmtKntq(g1, 6)} KNTQ`);
   const gone = await pub.readContract({ address: L.ADDR.POSITION_MANAGER, abi: L.POSM_ABI, functionName: 'ownerOf', args: [tokenId] }).then(() => false, () => true);
   check('NFT burned', gone);
   const dep = L.usdValue(plan.amount0, plan.amount1, st.sqrtPriceX96), back = L.usdValue(g0, g1, st.sqrtPriceX96);

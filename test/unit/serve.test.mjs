@@ -36,6 +36,9 @@ test('serves the page with a strict CSP that allows exactly the inline import ma
   assert.ok(csp.includes(`script-src 'self' 'sha256-${hash}'`), csp);
   assert.ok(csp.includes("frame-ancestors 'none'"));
   assert.ok(!csp.includes('unsafe-inline') && !csp.includes('unsafe-eval'));
+  // the only origin besides 'self' is the public Elysium RPC (read fallback): no fonts, CDNs or analytics
+  assert.deepEqual([...new Set(csp.match(/https?:\/\/[^\s;]+/g))], ['https://rpc.elysium.kinetiq.xyz']);
+  assert.ok(!csp.includes('font-src'), csp);
   assert.equal(res.headers['x-frame-options'], 'DENY');
   assert.equal(res.headers['x-content-type-options'], 'nosniff');
 });
