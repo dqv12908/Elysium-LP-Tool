@@ -11,43 +11,27 @@ Elysium and to your own MetaMask.
 
 ---
 
-## ⚠️ Fee disclosure: please read
+## No fees
 
-**This tool charges a fee of 10% of the LP fees your position earns.** Nothing else.
+**This tool charges nothing.** There is no tool fee, no fee recipient and no hidden `TAKE` in any transaction.
 
-| What | Charged? |
+| What | Charged by this tool? |
 |---|---|
-| LP fees your position earned, when you **collect** them | **10%** |
-| LP fees still uncollected when you **remove liquidity** (partial or 100%), including step (a) of *Move position* | **10%** of the fee part only |
-| Your deposited tokens (principal) | **Never** |
-| Swaps (HYPE → USDC, HYPE → KNTQ, USDC → HYPE) | **Never** |
-| Opening a position (approvals, mint) | **Never** |
-| Gas | Paid by you to the network, as with any transaction. The tool gets none of it. |
+| LP fees your position earned, when you **collect** them | **No**, 100% goes to you |
+| Uncollected LP fees when you **remove liquidity** (partial or 100%), including step (a) of *Move position* | **No**, 100% goes to you |
+| Your deposited tokens (principal) | **No** |
+| Swaps (HYPE → USDC, HYPE → KNTQ, USDC → HYPE) | **No**. You pay only the Uniswap pool fee, as on any front end |
+| Opening a position (approvals, mint) | **No** |
+| Gas | Paid by you to the network, as with any transaction |
 
-**Example.** Your position earned 5.00 USDC and 20 KNTQ in fees. When you click *Collect fees*, the same transaction
-sends **0.50 USDC + 2 KNTQ** to the fee recipient and **4.50 USDC + 18 KNTQ** to you. If you remove your liquidity, you get
-100% of the deposited tokens back plus 90% of any uncollected fees.
+Every payout is one Uniswap v4 `modifyLiquidities` call that ends in a single `TAKE_PAIR(currency0, currency1, you)`:
 
-**Fee recipient:** `0xd977de5063b91AbEAe53Bc19B56c08b0904b09c3`
-([view on the Elysium explorer](https://elysium.kinetiq.xyz/explorer/address/0xd977de5063b91AbEAe53Bc19B56c08b0904b09c3))
+- **Collect fees:** `DECREASE_LIQUIDITY(liquidity = 0)` + `TAKE_PAIR(you)`.
+- **Remove liquidity:** `DECREASE_LIQUIDITY(liquidity, min0, min1)` [+ `BURN_POSITION`] + `TAKE_PAIR(you)`. The slippage
+  minimums apply to the principal; all uncollected fees are paid out on top.
 
-How it is enforced and shown:
-
-- **On the page.** A permanent notice sits at the top. Every position card shows your uncollected fees and the 90% you
-  would receive. The confirmation dialog for *Collect*, *Remove* and *Move* lists the exact tool fee in each token and
-  the recipient **before you sign**.
-- **On-chain.** The fee is part of the same Uniswap v4 `modifyLiquidities` transaction you sign. First,
-  `DECREASE_LIQUIDITY(liquidity = 0)` settles only the earned fees. Then `TAKE(currency, feeRecipient, amount)` pays
-  10% of the *computed* earned fees in each token, and `TAKE_PAIR(currency0, currency1, you)` pays the remaining fees
-  to you. Only after that, when you're removing, does a second `DECREASE_LIQUIDITY` (plus `BURN_POSITION` if you chose
-  it) withdraw your principal, and a second `TAKE_PAIR` pays all of it to you.
-  - **The fee can never come out of principal.** If the fees were already collected elsewhere, for example from another
-    tab, the first `TAKE_PAIR` sees a negative balance and the whole transaction reverts.
-  - **Timing.** The fee is computed from the pool's on-chain `feeGrowth` values immediately before you sign. If more fees
-    accrue between that read and the block, you keep the difference.
-  - **No zero-amount `TAKE`.** It is never encoded, because in v4 an amount of 0 means "take the entire balance".
-- **In the code.** `TOOL_FEE_BPS` and `FEE_RECIPIENT` are constants in [`lib.mjs`](lib.mjs), and the fork tests assert the
-  split to the wei (see [Tests](#tests)).
+The confirmation dialog shows the actions and what you receive before you sign, and the unit tests decode every payout
+to check that it contains no `TAKE` and pays only you (see [Tests](#tests)).
 
 This is open source under the MIT license. You can read every line before using it, and you are free to fork it.
 
@@ -97,8 +81,8 @@ node serve.mjs
 ```
 
 Open **<http://localhost:5199>** in Chrome. The page needs no `npm install`: viem 2.38.0 is bundled in
-[`vendor/viem.mjs`](vendor/viem.mjs), so the page loads no third-party code (only Google Fonts). The server binds to
-`127.0.0.1` only and sends a strict Content-Security-Policy.
+[`vendor/viem.mjs`](vendor/viem.mjs), and the page uses system fonts, so it makes no third-party requests at all (only
+the Elysium RPC, as a read fallback). The server binds to `127.0.0.1` only and sends a strict Content-Security-Policy.
 
 To check the bundle yourself, rebuild it from the pinned npm package and compare:
 
@@ -168,8 +152,8 @@ Choose the pool in Step 2 first, so the split matches your range. Then:
 
 Under **My positions**, add your tokenId or click **Scan chain**.
 
-- **Collect fees**: you receive 90% of the earned fees, and 10% goes to the fee recipient.
-- **Remove X%** (tick *burn NFT* at 100%): you get your principal back in full, plus 90% of any uncollected fees.
+- **Collect fees**: you receive 100% of the earned fees. The button refuses when there is nothing to collect.
+- **Remove X%** (tick *burn NFT* at 100%): you get your principal back in full, plus 100% of any uncollected fees.
 - **Burn empty NFT**: cleans up a position with no liquidity left. No tokens move.
 - **Move to KNTQ/HYPE 0.8%** (on KNTQ/USDC cards): the guided migration described above.
 
@@ -187,7 +171,6 @@ All on Elysium mainnet (chain id `99901`).
 | Permit2 | `0x000000000022D473030F116dDEE9F6B43aC78BA3` |
 | USDC (6 dec) | `0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65` |
 | KNTQ (18 dec) | `0xe45a355d9e9cAd2aD85F2d03E3eE3102A036acF0` |
-| Tool fee recipient | `0xd977de5063b91AbEAe53Bc19B56c08b0904b09c3` |
 
 | Pool | Key | Pool id |
 |---|---|---|
@@ -220,7 +203,7 @@ the unit.
 - [`lib.mjs`](lib.mjs) has **no UI code**. It contains pool keys and id checks; exact bigint ports of `TickMath`,
   `SqrtPriceMath` and `LiquidityAmounts`; StateLibrary-layout storage reads; fee-growth math; the action encoders; every
   transaction builder with a human-readable preview; the swap quoting (revert trick, `V4TooLittleReceived`); the
-  reserve and MAX math; and the fee split. The page and all tests import the same functions.
+  reserve and MAX math. The page and all tests import the same functions.
 - [`app.js`](app.js) is the page. Before every write it re-reads the chain, simulates the transaction, shows the preview
   dialog and pins explicit gas fee caps (2 × the current base fee; you pay only the actual base fee). Elysium's base
   fee drifts between blocks, so a wallet that guesses a cap at the base fee gets rejected.
@@ -233,7 +216,7 @@ the unit.
 
 ```bash
 npm ci               # viem 2.38.0 + esbuild, needed only for tests and the vendor build
-npm test             # fast offline unit tests (math, fee split, encoders, server, vendor bundle), no network
+npm test             # fast offline unit tests (math, encoders, no-fee payouts, server, vendor bundle), no network
 npm run test:all     # unit tests, then every fork suite one after the other
 ```
 
@@ -262,15 +245,9 @@ Without `REQUIRE_FORK`, a suite whose RPC can't be reached prints `SKIP` and exi
 | `test/verify-swap.test.mjs` | 8569 | Independent swap-path verification: router, pool keys, reserve can't be bypassed, min-out never 0 |
 | `test/migrate.test.mjs` | 8570 | Full KNTQ/USDC → KNTQ/HYPE migration on a fresh position: cost < 2%, reserve untouched |
 | `test/verify-migrate.test.mjs` | 8571 | Runs the panel's own `app.js` code with page reloads and crash/resume scenarios |
-| `test/fee.test.mjs` | 8572 | The tool fee, to the wei, in both pools (detailed below) |
 
-`test/fee.test.mjs` checks, in both pools:
-- **Collect:** the recipient gets exactly 10% of the computed fees, and you get the rest.
-- **Fees that grow after the read:** the recipient still gets no more than 10% of the computed amount.
-- **Partial and full remove:** 10% of the *fee* part only, with 100% of principal returned to you.
-- **Zero fees:** no fee transfer at all.
-- **Fees collected elsewhere first:** a remove built from a stale read reverts instead of touching principal.
-- **Calldata:** every `TAKE` goes to the recipient, none has amount 0, and `TAKE_PAIR` always pays you.
+Collect and remove are checked to the wei in both pools: you receive exactly the computed fees (and the expected
+principal), and nothing goes anywhere else.
 
 Run the suites one after the other: several forks at once hit the public RPC's rate limit.
 
@@ -301,5 +278,5 @@ Run the suites one after the other: several forks at once hit the public RPC's r
 
 ## License
 
-[MIT](LICENSE). Use it, fork it, change it. The fee terms above apply to this distribution. If you run a modified
-version, you're responsible for disclosing what it does.
+[MIT](LICENSE). Use it, fork it, change it. If you run a modified version, you're responsible for disclosing what it
+does.

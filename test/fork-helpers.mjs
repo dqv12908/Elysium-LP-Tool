@@ -1,4 +1,4 @@
-// Shared helpers for the self-contained fork tests (fee.test.mjs, migrate.test.mjs, verify-migrate.test.mjs).
+// Shared helpers for the self-contained fork tests (migrate.test.mjs, verify-migrate.test.mjs).
 // No private keys: anvil dev accounts are unlocked (eth_sendTransaction), token holders are impersonated
 // (anvil_impersonateAccount) only to FUND a dev account, exactly like fork.test.mjs does.
 

@@ -1,0 +1,12 @@
+# Keeps the SHA-pinned GitHub Actions and the npm dev/test dependencies current. Each update is a reviewable PR;
+# a viem bump also needs `npm run build:vendor` so CI's vendor check passes.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly

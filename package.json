@@ -15,8 +15,7 @@
     "test:swap": "node test/swap.test.mjs",
     "test:migrate": "node test/migrate.test.mjs",
     "test:verify-migrate": "node test/verify-migrate.test.mjs",
-    "test:fee": "node test/fee.test.mjs",
-    "test:all": "node --test 'test/unit/*.test.mjs' && node test/fork.test.mjs && node test/swap.test.mjs && node test/verify-encoding.test.mjs && node test/verify-funds.test.mjs && node test/verify-swap.test.mjs && node test/migrate.test.mjs && node test/verify-migrate.test.mjs && node test/fee.test.mjs",
+    "test:all": "node --test 'test/unit/*.test.mjs' && node test/fork.test.mjs && node test/swap.test.mjs && node test/verify-encoding.test.mjs && node test/verify-funds.test.mjs && node test/verify-swap.test.mjs && node test/migrate.test.mjs && node test/verify-migrate.test.mjs",
     "build:vendor": "node scripts/build-vendor.mjs"
   },
   "dependencies": {

@@ -248,8 +248,7 @@ async function fork() {
   check('fees accrued', pos.fees.amount0 > 0n || pos.fees.amount1 > 0n, `${pos.fees.amount0} USDC-wei, ${pos.fees.amount1} KNTQ-wei`);
   const b0 = await bal(L.ADDR.USDC), b1 = await bal(L.ADDR.KNTQ);
   await sendTx(L.buildCollect({ tokenId, recipient: USER, deadline: L.deadlineFromNow(600, await latestTs()), expectedFees: pos.fees }));
-  const tf = L.toolFeeSplit(pos.fees);
-  check('collect pays fees − 10% tool fee to USER exactly', (await bal(L.ADDR.USDC)) - b0 === tf.user0 && (await bal(L.ADDR.KNTQ)) - b1 === tf.user1);
+  check('collect pays 100% of the fees to USER exactly', (await bal(L.ADDR.USDC)) - b0 === pos.fees.amount0 && (await bal(L.ADDR.KNTQ)) - b1 === pos.fees.amount1);
 
   const st2 = await L.readPoolState(pub);
   const pos2 = await L.readPosition(pub, tokenId, st2);
@@ -257,8 +256,7 @@ async function fork() {
   const c0 = await bal(L.ADDR.USDC), c1 = await bal(L.ADDR.KNTQ);
   await sendTx(L.buildDecrease({ tokenId, liquidity: dec.liquidity, amount0Min: dec.amount0Min, amount1Min: dec.amount1Min, recipient: USER, deadline: L.deadlineFromNow(600, await latestTs()), burn: true, expected: { ...dec.expected, fees: pos2.fees } }));
   const g0 = (await bal(L.ADDR.USDC)) - c0, g1 = (await bal(L.ADDR.KNTQ)) - c1;
-  const tf2 = L.toolFeeSplit(pos2.fees);
-  check('remove 100% + burn: got expected (principal + 90% of fees) >= mins', g0 === dec.expected.amount0 + tf2.user0 && g1 === dec.expected.amount1 + tf2.user1 && g0 >= dec.amount0Min && g1 >= dec.amount1Min);
+  check('remove 100% + burn: got expected (principal + 100% of fees) >= mins', g0 === dec.expected.amount0 + pos2.fees.amount0 && g1 === dec.expected.amount1 + pos2.fees.amount1 && g0 >= dec.amount0Min && g1 >= dec.amount1Min);
   check('NFT burned', await pub.readContract({ address: L.ADDR.POSITION_MANAGER, abi: L.POSM_ABI, functionName: 'ownerOf', args: [tokenId] }).then(() => false, () => true));
 
   // ---- value: no tx other than the two swaps carried HYPE ----
